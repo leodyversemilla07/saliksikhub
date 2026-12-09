@@ -26,6 +26,37 @@
 | Storage  | S3-compatible (DigitalOcean Spaces, AWS S3, MinIO) |
 | Testing  | Pest v4                                            |
 
+## Laravel for Rust migration
+
+The migration branch keeps the Rust application under `rust/`, based on shadcn's
+[`rust-react` starter](https://github.com/shadcn/laravel-starter-kits/tree/main/rust-react).
+It runs with its own database so it can be tested alongside the PHP application.
+
+The current Rust build includes first-run setup, account registration and email
+verification, the public journal catalog, and the manuscript workflow from
+submission through peer review, revisions, editorial decisions, proof approval,
+and publication. It includes journal-scoped issue management. PHP feature parity
+and the transfer of existing databases and uploaded files are still in progress.
+
+Use Rust 1.99 and a Node.js version supported by `rust/package.json`:
+
+```bash
+cd rust
+npm ci
+npm run build
+if [ ! -f .env ]; then
+    cp .env.example .env
+    cargo run -- key:generate
+fi
+cargo run -- migrate
+cargo run -- serve --host 127.0.0.1 --port 3000
+```
+
+Open `http://127.0.0.1:3000/install` for first-run setup. The example configuration
+uses SQLite and logs outgoing mail. While using the default database queue, run
+`cargo run -- queue:work` in a second terminal to process verification and reset
+emails. Run `cargo test` and `npm run types:check` to verify changes.
+
 ## Quick Start
 
 ### Requirements

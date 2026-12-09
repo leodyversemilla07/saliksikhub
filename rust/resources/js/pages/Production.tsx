@@ -1,0 +1,79 @@
+import { Form, Link } from '@inertiajs/react';
+import AccountField from '@/components/AccountField';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
+
+export default function Production({
+    journal,
+    manuscript,
+}: {
+    journal: Journal;
+    manuscript: { id: number; title: string; status: string };
+}) {
+    const path = `/editor/manuscripts/${manuscript.id}`;
+    return (
+        <JournalLayout journal={journal} title="Publication preparation">
+            <Link href={path} className="text-sm underline">
+                {manuscript.title}
+            </Link>
+            <h1 className="mb-4 mt-4 font-serif text-5xl">Publication preparation</h1>
+            <Badge className="capitalize" variant="secondary">
+                {manuscript.status.replaceAll('_', ' ')}
+            </Badge>
+            {manuscript.status === 'accepted' && (
+                <Form action={`${path}/start-copyediting`} method="post" className="mt-8">
+                    {({ processing }) => (
+                        <Button type="submit" disabled={processing}>
+                            Start copyediting
+                        </Button>
+                    )}
+                </Form>
+            )}
+            {manuscript.status === 'in_copyediting' && (
+                <Form action={`${path}/upload-finalized`} method="post" className="mt-8 grid max-w-xl gap-5">
+                    {({ errors, processing }) => (
+                        <>
+                            <AccountField
+                                name="manuscript_file"
+                                label="Finalized PDF (up to 20 MB)"
+                                type="file"
+                                accept=".pdf"
+                                required
+                                error={errors.manuscript_file}
+                            />
+                            <Button type="submit" disabled={processing} className="w-fit">
+                                Send proof to author
+                            </Button>
+                        </>
+                    )}
+                </Form>
+            )}
+            {manuscript.status === 'awaiting_author_approval' && (
+                <p className="mt-6 text-muted-foreground">The author must approve the proof before publication.</p>
+            )}
+            {manuscript.status === 'ready_for_publication' && (
+                <Form action={`${path}/prepare-publication`} method="post" className="mt-8 grid max-w-xl gap-5">
+                    {({ errors, processing }) => (
+                        <>
+                            <AccountField name="doi" label="DOI" required error={errors.doi} />
+                            <AccountField name="volume" label="Volume" required error={errors.volume} />
+                            <AccountField name="issue" label="Issue" required error={errors.issue} />
+                            <AccountField name="page_range" label="Page range" required error={errors.page_range} />
+                            <AccountField
+                                name="publication_date"
+                                label="Publication date"
+                                type="date"
+                                required
+                                error={errors.publication_date}
+                            />
+                            <Button type="submit" disabled={processing} className="w-fit">
+                                Publish manuscript
+                            </Button>
+                        </>
+                    )}
+                </Form>
+            )}
+        </JournalLayout>
+    );
+}

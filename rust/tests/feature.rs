@@ -1,0 +1,774 @@
+use app::models::User;
+use laravel::db::{self, values};
+use laravel::testing::prelude::*;
+
+#[laravel::test]
+async fn journal_pages_and_announcements_are_scoped_to_the_active_journal(app: Application) -> laravel::Result<()> {
+    let primary = journal("primary").await?;
+    let secondary = journal("secondary").await?;
+    let author = User::factory().create().await?;
+    let about = db::table("journal_pages")
+        .insert_get_id(
+            values! {
+                journal_id: primary, title: "About the first journal", slug: "about", type: "about",
+            },
+            "id",
+        )
+        .await?;
+    db::table("journal_page_sections")
+        .insert(values! {
+            journal_page_id: about, name: "Introduction", type: "text",
+            content: db::Value::json(json!({ "text": "Public journal introduction" })),
+        })
+        .await?;
+    db::table("journal_page_sections")
+        .insert(values! {
+            journal_page_id: about, name: "Hidden content", type: "text", is_visible: false,
+            content: db::Value::json(json!({ "text": "Hidden journal introduction" })),
+        })
+        .await?;
+    db::table("journal_pages")
+        .insert(values! {
+            journal_id: primary, title: "Draft content", slug: "draft", is_published: false,
+        })
+        .await?;
+    db::table("announcements")
+        .insert(values! {
+            journal_id: secondary, user_id: author.id, title: "Conference",
+            slug: "conference", content: "Public announcement", is_published: true,
+        })
+        .await?;
+    db::table("announcements")
+        .insert(values! {
+            journal_id: secondary, user_id: author.id, title: "Closed call",
+            slug: "closed", content: "Expired announcement", is_published: true,
+            expires_at: "2000-01-01 00:00:00",
+        })
+        .await?;
+
+    let first_journal = json!({ "selected_journal_id": primary });
+    app.get("/page/about")
+        .with_session(first_journal.clone())
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Journal")
+        .equals("page.title", "About the first journal")
+        .equals("sections.0.content.text", "Public journal introduction")
+        .missing("sections.1");
+    app.get("/page/draft")
+        .with_session(first_journal.clone())
+        .await
+        .assert_status(404);
+    app.get("/announcements/conference")
+        .with_session(first_journal)
+        .await
+        .assert_status(404);
+    app.get("/announcements/closed")
+        .with_session(json!({ "selected_journal_id": secondary }))
+        .await
+        .assert_status(404);
+
+    let switched = app.post(format!("/journals/{secondary}/switch")).await;
+    switched
+        .assert_redirect_to("/")
+        .assert_session_has("selected_journal_id", secondary);
+    app.get("/announcements/conference")
+        .with_cookies_from(&switched)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Announcement")
+        .equals("announcement.title", "Conference")
+        .equals("announcement.author", &author.name);
+    Ok(())
+}
+
+#[laravel::test]
+async fn published_articles_and_issues_can_be_found_without_leaking_drafts_or_other_journals(
+    app: Application,
+) -> laravel::Result<()> {
+    let primary = journal("primary").await?;
+    let secondary = journal("secondary").await?;
+    let author = User::factory().create().await?;
+    let issue = db::table("issues")
+        .insert_get_id(
+            values! {
+                journal_id: primary, user_id: author.id, volume_number: 1, issue_number: 1,
+                issue_title: "First issue", slug: "first-issue", description: "Research", status: "published",
+            },
+            "id",
+        )
+        .await?;
+    for (journal_id, slug, status) in [
+        (primary, "public-paper", "published"),
+        (primary, "draft-paper", "submitted"),
+        (secondary, "other-paper", "published"),
+    ] {
+        db::table("manuscripts")
+            .insert(values! {
+                journal_id: journal_id, issue_id: issue, user_id: author.id, slug: slug, status: status,
+                title: "Marine conservation", authors: "A. Santos", abstract: "An abstract", keywords: "coast",
+            })
+            .await?;
+    }
+
+    let session = json!({ "selected_journal_id": primary });
+    app.get("/issues/first-issue")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Issue")
+        .equals("articles.0.slug", "public-paper")
+        .missing("articles.1");
+    app.get("/search?q=conservation")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Search")
+        .equals("articles.0.slug", "public-paper")
+        .missing("articles.1");
+    app.get("/manuscripts/public-paper")
+        .with_session(session.clone())
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Article")
+        .equals("article.abstract", "An abstract");
+    app.get("/manuscripts/draft-paper")
+        .with_session(session.clone())
+        .await
+        .assert_status(404);
+    app.get("/manuscripts/other-paper")
+        .with_session(session)
+        .await
+        .assert_status(404);
+    Ok(())
+}
+
+async fn journal(slug: &str) -> laravel::Result<i64> {
+    let institution = db::table("institutions")
+        .insert_get_id(
+            values! {
+                name: slug, slug: slug,
+            },
+            "id",
+        )
+        .await?;
+    Ok(db::table("journals")
+        .insert_get_id(
+            values! {
+                institution_id: institution, name: slug, slug: slug,
+            },
+            "id",
+        )
+        .await?)
+}
+
+#[laravel::test]
+async fn the_empty_install_has_a_public_home(app: Application) {
+    app.get("/")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Journal")
+        .equals("journal", serde_json::Value::Null);
+}
+
+#[laravel::test]
+async fn the_empty_journal_directory_has_no_active_journal(app: Application) {
+    app.get("/api/journals")
+        .await
+        .assert_ok()
+        .assert_json(json!({ "journals": [], "current_journal_id": null }));
+}
+
+#[laravel::test]
+async fn installation_creates_a_single_initial_admin_who_can_sign_in(app: Application) {
+    let setup = [
+        ("firstname", "Rosa"),
+        ("lastname", "Santos"),
+        ("username", "rosa"),
+        ("email", "rosa@example.test"),
+        ("password", "an-example-password"),
+        ("password_confirmation", "an-example-password"),
+        ("institution_name", "University Press"),
+        ("journal_name", "Research Journal"),
+        ("journal_abbreviation", "RJ"),
+        ("platform_name", "SaliksikHub"),
+    ];
+
+    app.get("/install")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Install");
+    app.get("/dashboard").await.assert_redirect_to("/login");
+    app.post("/install").form(setup).await.assert_redirect_to("/login");
+    app.get("/install").await.assert_redirect_to("/");
+    app.assert_database_count("users", 1).await;
+    app.assert_database_has("users", json!({ "email": "rosa@example.test", "role": "super_admin" }))
+        .await;
+    app.assert_database_has("journals", json!({ "slug": "research-journal" }))
+        .await;
+    app.assert_database_has("journal_user", json!({ "role": "managing_editor" }))
+        .await;
+
+    let logged_in = app
+        .post("/login")
+        .form([("email", "rosa@example.test"), ("password", "an-example-password")])
+        .await;
+    logged_in.assert_redirect_to("/dashboard").assert_authenticated();
+
+    app.get("/dashboard")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Dashboard")
+        .equals("role", "super_admin");
+    app.post("/logout")
+        .with_cookies_from(&logged_in)
+        .await
+        .assert_redirect_to("/")
+        .assert_guest();
+}
+
+#[laravel::test]
+async fn registration_only_grants_public_roles_and_has_to_be_verified(app: Application) -> laravel::Result<()> {
+    use laravel::auth::VerificationEmail;
+    use laravel::mail;
+
+    let _journal = journal("primary").await?;
+    let mail = mail::fake();
+    let registration = [
+        ("firstname", "Ana"),
+        ("lastname", "Santos"),
+        ("username", "ana"),
+        ("email", "ana@example.test"),
+        ("password", "an-example-password"),
+        ("password_confirmation", "an-example-password"),
+    ];
+
+    app.post("/register")
+        .form(
+            registration
+                .into_iter()
+                .chain([("role", "super_admin")])
+                .collect::<Vec<_>>(),
+        )
+        .await
+        .assert_invalid(&["role"]);
+    app.assert_database_count("users", 0).await;
+
+    let response = app
+        .post("/register")
+        .form(registration.into_iter().chain([("role", "author")]).collect::<Vec<_>>())
+        .await;
+    response.assert_redirect_to("/verify-email").assert_authenticated();
+    app.assert_database_has("journal_user", json!({ "role": "author" }))
+        .await;
+    app.get("/dashboard")
+        .with_cookies_from(&response)
+        .await
+        .assert_redirect_to("/verify-email");
+
+    let emails = mail.queued::<VerificationEmail>();
+    assert_eq!(emails.len(), 1);
+    app.get(&emails[0].mailable().url)
+        .with_cookies_from(&response)
+        .await
+        .assert_redirect_to("/dashboard");
+    app.get("/dashboard").with_cookies_from(&response).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
+async fn authors_can_submit_and_download_manuscripts_with_private_ownership(app: Application) -> laravel::Result<()> {
+    use laravel::http::client::Attachment;
+    use laravel::storage;
+
+    let _disk = storage::fake("local")?;
+    let journal = journal("primary").await?;
+    let author = User::factory().create().await?;
+    let another_author = User::factory().create().await?;
+    let title = "Coastal research in the Philippines";
+    let result = app.post("/author/manuscripts")
+        .acting_as(&author)
+        .form([
+            ("title", title), ("authors", "A. Santos"), ("keywords", "ocean"),
+            ("abstract_text", "This research investigates coastal water quality and local responses over several seasons to inform restoration."),
+        ])
+        .attach("manuscript", Attachment::from_path("tests/fixtures/manuscript.docx"))
+        .await;
+    result.assert_redirect();
+    app.assert_database_has(
+        "manuscripts",
+        json!({
+            "journal_id": journal, "user_id": author.id, "title": title, "status": "submitted"
+        }),
+    )
+    .await;
+    let id: i64 = db::table("manuscripts")
+        .filter(db::col("user_id").eq(author.id))
+        .value("id")
+        .await?
+        .unwrap();
+
+    app.get(format!("/author/manuscripts/{id}"))
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Submission")
+        .equals("submission.has_manuscript", true);
+    app.get(format!("/author/manuscripts/{id}/download"))
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_download("manuscript.docx");
+    app.get(format!("/author/manuscripts/{id}/download"))
+        .acting_as(&another_author)
+        .await
+        .assert_status(404);
+    app.get(format!("/author/manuscripts/{id}/download"))
+        .await
+        .assert_redirect_to("/login");
+    Ok(())
+}
+
+#[laravel::test]
+async fn screening_is_journal_scoped_and_cannot_reapply_a_transition(app: Application) -> laravel::Result<()> {
+    let primary = journal("primary").await?;
+    let secondary = journal("secondary").await?;
+    let author = User::factory().create().await?;
+    let editor = User::factory().create().await?;
+    db::table("journal_user")
+        .insert(values! {
+            user_id: editor.id, journal_id: primary, role: "managing_editor",
+        })
+        .await?;
+    let id = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                user_id: author.id, journal_id: primary, title: "Research submission",
+                authors: "A. Santos", abstract: "Summary", keywords: "research",
+            },
+            "id",
+        )
+        .await?;
+    let url = format!("/editor/manuscripts/{id}/initial-screening");
+    let form = [
+        ("plagiarism_score", "30"),
+        ("grammar_score", "60"),
+        ("scope_assessment", "The manuscript fits the scope."),
+        ("initial_screening_notes", "The manuscript meets all requirements."),
+    ];
+
+    app.post(&url).acting_as(&author).form(form).await.assert_status(403);
+    app.post(&url)
+        .acting_as(&editor)
+        .with_session(json!({ "selected_journal_id": secondary }))
+        .form(form)
+        .await
+        .assert_status(403);
+    app.post(&url)
+        .acting_as(&editor)
+        .with_session(json!({ "selected_journal_id": primary }))
+        .form(form)
+        .await
+        .assert_redirect_to(format!("/editor/manuscripts/{id}"));
+    app.assert_database_has(
+        "manuscripts",
+        json!({
+            "id": id, "status": "under_review", "screened_by": editor.id,
+        }),
+    )
+    .await;
+    app.post(&url)
+        .acting_as(&editor)
+        .with_session(json!({ "selected_journal_id": primary }))
+        .form(form)
+        .await
+        .assert_status(409);
+    Ok(())
+}
+
+#[laravel::test]
+async fn assigned_reviewers_can_complete_a_report_without_exposing_it_to_the_author(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::model::create;
+
+    let journal = journal("primary").await?;
+    let author = User::factory().create().await?;
+    let editor = User::factory().create().await?;
+    let reviewer = create!(User {
+        name: "R. Cruz",
+        email: "reviewer@example.test",
+        role: "reviewer",
+        password: "reviewer-test-password",
+        email_verified_at: laravel::now(),
+    })
+    .await?;
+    let other_reviewer = create!(User {
+        name: "M. Reyes",
+        email: "other-reviewer@example.test",
+        role: "reviewer",
+        password: "reviewer-test-password",
+        email_verified_at: laravel::now(),
+    })
+    .await?;
+    db::table("journal_user")
+        .insert([
+            values! { journal_id: journal, user_id: editor.id, role: "managing_editor" },
+            values! { journal_id: journal, user_id: reviewer.id, role: "reviewer" },
+        ])
+        .await?;
+    let manuscript = db::table("manuscripts").insert_get_id(values! {
+        journal_id: journal, user_id: author.id, title: "Private research manuscript", abstract: "Study abstract",
+        keywords: "research", authors: "A. Santos", status: "under_review",
+    }, "id").await?;
+    let assignments = format!("/editor/manuscripts/{manuscript}/assign-reviewers");
+    app.post(&assignments)
+        .acting_as(&editor)
+        .json(json!({
+            "reviewer_ids": [reviewer.id], "due_date": "2099-02-01", "review_round": 1,
+        }))
+        .await
+        .assert_redirect_to(format!("/editor/manuscripts/{manuscript}/reviews"));
+    app.post(&assignments)
+        .acting_as(&editor)
+        .json(json!({
+            "reviewer_ids": [reviewer.id], "due_date": "2099-02-01", "review_round": 1,
+        }))
+        .await
+        .assert_redirect();
+    app.assert_database_count("reviews", 1).await;
+    let review: i64 = db::table("reviews")
+        .filter(db::col("reviewer_id").eq(reviewer.id))
+        .value("id")
+        .await?
+        .unwrap();
+    let path = format!("/reviewer/reviews/{review}");
+    let report = [
+        ("recommendation", "accept"),
+        (
+            "author_comments",
+            "The study has addressed the main concerns and the findings are suitable for publication after the standard editorial checks.",
+        ),
+        ("confidential_comments", "Confidential assessment"),
+        ("quality_rating", "8"),
+        ("originality_rating", "8"),
+        ("methodology_rating", "9"),
+        ("significance_rating", "8"),
+    ];
+    app.get(&path).acting_as(&other_reviewer).await.assert_status(404);
+    app.get(&path)
+        .acting_as(&reviewer)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Review")
+        .equals("review.status", "invited")
+        .missing("review.authors");
+    app.post(format!("{path}/submit"))
+        .acting_as(&reviewer)
+        .form(report)
+        .await
+        .assert_status(409);
+    app.post(format!("{path}/accept"))
+        .acting_as(&reviewer)
+        .await
+        .assert_redirect_to(&path);
+    app.post(format!("{path}/save-draft"))
+        .acting_as(&reviewer)
+        .form([("quality_rating", "7")])
+        .await
+        .assert_redirect_to(&path);
+    app.post(format!("{path}/submit"))
+        .acting_as(&reviewer)
+        .form(report)
+        .await
+        .assert_redirect_to("/reviewer/reviews/history");
+    app.assert_database_has(
+        "reviews",
+        json!({
+            "id": review, "status": "completed", "recommendation": "accept",
+        }),
+    )
+    .await;
+    app.get(format!("/author/manuscripts/{manuscript}"))
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_dont_see("Confidential assessment");
+    app.get(format!("/editor/manuscripts/{manuscript}/reviews"))
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("ReviewAssignments")
+        .equals("reviews.0.confidential_comments", "Confidential assessment");
+    Ok(())
+}
+
+#[laravel::test]
+async fn accepted_manuscripts_need_the_authors_proof_approval_before_publication(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::http::client::Attachment;
+    use laravel::storage;
+
+    let _disk = storage::fake("local")?;
+    let journal = journal("primary").await?;
+    let author = User::factory().create().await?;
+    let another = User::factory().create().await?;
+    let editor = User::factory().create().await?;
+    db::table("journal_user")
+        .insert(values! {
+            journal_id: journal, user_id: editor.id, role: "managing_editor",
+        })
+        .await?;
+    let id = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                journal_id: journal, user_id: author.id, title: "Research article", slug: "research-article",
+                abstract: "Study abstract", authors: "A. Santos", keywords: "research", status: "in_review",
+            },
+            "id",
+        )
+        .await?;
+
+    let edit = format!("/editor/manuscripts/{id}");
+    let author_url = format!("/author/manuscripts/{id}");
+    let publication = [
+        ("doi", "10.1234/research-article"),
+        ("volume", "1"),
+        ("issue", "1"),
+        ("page_range", "1–10"),
+        ("publication_date", "2026-12-09"),
+    ];
+    app.post(format!("{edit}/decision"))
+        .acting_as(&editor)
+        .form([
+            ("decision", "accept"),
+            ("comments", "The manuscript is accepted for publication."),
+        ])
+        .await
+        .assert_redirect_to(format!("{edit}/decisions"));
+    app.get(&author_url)
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("decision.decision_type", "accept");
+    app.post(format!("{edit}/start-copyediting"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(format!("{edit}/prepare-publication"));
+    app.post(format!("{edit}/upload-finalized"))
+        .acting_as(&editor)
+        .attach(
+            "manuscript_file",
+            Attachment::from_data(b"%PDF-1.4\n%%EOF".to_vec(), "proof.pdf"),
+        )
+        .await
+        .assert_redirect_to(format!("{edit}/prepare-publication"));
+    app.get(format!("{author_url}/proof"))
+        .acting_as(&another)
+        .await
+        .assert_status(404);
+    app.get(format!("{author_url}/proof"))
+        .acting_as(&author)
+        .await
+        .assert_ok();
+    app.get("/manuscripts/research-article/pdf").await.assert_status(404);
+    app.post(format!("{edit}/prepare-publication"))
+        .acting_as(&editor)
+        .form(publication)
+        .await
+        .assert_status(409);
+    app.post(format!("{author_url}/approve"))
+        .acting_as(&author)
+        .await
+        .assert_redirect_to(&author_url);
+    app.post(format!("{edit}/prepare-publication"))
+        .acting_as(&editor)
+        .form(publication)
+        .await
+        .assert_redirect_to(format!("{edit}/prepare-publication"));
+    app.get("/manuscripts/research-article")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Article")
+        .equals("article.has_pdf", true);
+    app.get("/manuscripts/research-article/pdf")
+        .await
+        .assert_ok()
+        .assert_header("content-type", "application/pdf");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_revision_preserves_history_and_returns_the_manuscript_to_submission(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::http::client::Attachment;
+    use laravel::storage;
+
+    let _disk = storage::fake("local")?;
+    let journal = journal("primary").await?;
+    let author = User::factory().create().await?;
+    let id = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                journal_id: journal, user_id: author.id, title: "Article requiring revision",
+                authors: "A. Santos", abstract: "Research abstract", keywords: "research",
+                manuscript_path: "manuscripts/previous.docx", status: "major_revision_required",
+            },
+            "id",
+        )
+        .await?;
+
+    app.post(format!("/author/manuscripts/{id}/revision"))
+        .acting_as(&author)
+        .form([(
+            "revision_comments",
+            "I addressed the comments and revised the methods section.",
+        )])
+        .attach(
+            "revised_manuscript",
+            Attachment::from_data(b"%PDF-1.4\n%%EOF".to_vec(), "revision.pdf"),
+        )
+        .await
+        .assert_redirect_to(format!("/author/manuscripts/{id}"));
+    app.assert_database_has("manuscripts", json!({ "id": id, "status": "submitted" }))
+        .await;
+    app.assert_database_has(
+        "manuscript_revisions",
+        json!({
+            "manuscript_id": id, "version": 1, "manuscript_path": "manuscripts/previous.docx",
+        }),
+    )
+    .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn issues_are_journal_scoped_and_article_assignment_is_atomic(app: Application) -> laravel::Result<()> {
+    let primary = journal("primary").await?;
+    let secondary = journal("secondary").await?;
+    let editor = User::factory().create().await?;
+    db::table("journal_user")
+        .insert([
+            values! { journal_id: primary, user_id: editor.id, role: "managing_editor" },
+            values! { journal_id: secondary, user_id: editor.id, role: "managing_editor" },
+        ])
+        .await?;
+    let issue = [
+        ("volume_number", "1"),
+        ("issue_number", "1"),
+        ("issue_title", "Issue one"),
+        ("status", "published"),
+    ];
+
+    let primary_session = json!({ "selected_journal_id": primary });
+    app.post("/editor/issues")
+        .acting_as(&editor)
+        .with_session(primary_session.clone())
+        .form(issue)
+        .await
+        .assert_redirect();
+    app.post("/editor/issues")
+        .acting_as(&editor)
+        .with_session(json!({ "selected_journal_id": secondary }))
+        .form(issue)
+        .await
+        .assert_redirect();
+    app.assert_database_count("issues", 2).await;
+
+    let issue_id: i64 = db::table("issues")
+        .filter(db::col("journal_id").eq(primary))
+        .value("id")
+        .await?
+        .unwrap();
+    let mut manuscripts = Vec::new();
+    for journal in [primary, secondary] {
+        let id = db::table("manuscripts")
+            .insert_get_id(
+                values! {
+                    journal_id: journal, user_id: editor.id, title: "Accepted paper", status: "accepted",
+                    authors: "A. Santos", abstract: "Study abstract", keywords: "research",
+                },
+                "id",
+            )
+            .await?;
+        manuscripts.push(id);
+    }
+    let assign = format!("/editor/issues/{issue_id}/assign-manuscripts");
+    app.post(&assign)
+        .acting_as(&editor)
+        .with_session(primary_session.clone())
+        .json(json!({ "manuscript_ids": manuscripts }))
+        .await
+        .assert_status(422);
+    app.assert_database_has("manuscripts", json!({ "id": manuscripts[0], "issue_id": null }))
+        .await;
+    app.post(&assign)
+        .acting_as(&editor)
+        .with_session(primary_session.clone())
+        .json(json!({ "manuscript_ids": [manuscripts[0]] }))
+        .await
+        .assert_redirect_to(format!("/editor/issues/{issue_id}"));
+    app.assert_database_has("manuscripts", json!({ "id": manuscripts[0], "issue_id": issue_id }))
+        .await;
+    app.get("/archives")
+        .with_session(primary_session)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Archive")
+        .equals("issues.0.issue_title", "Issue one")
+        .missing("issues.1");
+    Ok(())
+}
+
+#[laravel::test]
+async fn password_reset_links_are_single_use(app: Application) -> laravel::Result<()> {
+    use laravel::{auth::ResetPasswordEmail, mail};
+
+    let mail = mail::fake();
+    let user = User::factory().create().await?;
+    app.post("/forgot-password")
+        .form([("email", user.email.as_str())])
+        .await
+        .assert_redirect_to("/forgot-password");
+    let messages = mail.queued::<ResetPasswordEmail>();
+    assert_eq!(messages.len(), 1);
+    let message = messages[0].mailable();
+    app.get(&message.url)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("ResetPassword");
+    let reset = [
+        ("email", user.email.as_str()),
+        ("token", message.token.as_str()),
+        ("password", "a-new-test-password"),
+        ("password_confirmation", "a-new-test-password"),
+    ];
+    app.post("/reset-password")
+        .form(reset)
+        .await
+        .assert_redirect_to("/login");
+    app.post("/reset-password").form(reset).await.assert_invalid(&["email"]);
+    app.post("/login")
+        .form([("email", user.email.as_str()), ("password", "a-new-test-password")])
+        .await
+        .assert_authenticated_as(&user);
+    Ok(())
+}
