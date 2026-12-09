@@ -62,6 +62,37 @@ uses SQLite and logs outgoing mail. While using the default database queue, run
 `cargo run -- queue:work` in a second terminal to process verification and reset
 emails. Run `cargo test` and `npm run types:check` to verify changes.
 
+### Rehearse a legacy data transfer
+
+The SQLite importer takes a consistent PHP database snapshot and the matching
+file backup. It preserves record IDs and bcrypt passwords for the features
+already ported to Rust. It checks foreign keys and referenced files, and reports
+legacy tables and fields that still need a migration. Accounts with two-factor
+credentials require the Rust two-factor feature before they can be imported.
+
+From `rust/`, create an empty database with the Rust migrations and run the
+rehearsal with Python 3.10 or newer:
+
+```bash
+migration_dir=$(mktemp -d)
+DATABASE_URL="sqlite://$migration_dir/template.sqlite?mode=rwc" cargo run -- migrate
+python3 database/import_legacy.py \
+    --source /path/to/legacy.sqlite \
+    --template "$migration_dir/template.sqlite" \
+    --storage /path/to/legacy/storage/app
+```
+
+Pass `--objects /path/to/object-storage-backup` if the PHP app stored files in
+DigitalOcean Spaces or S3. The directory should mirror the object keys. Pass
+`--timezone` with the PHP app's `APP_TIMEZONE` if it differs from UTC.
+Add `--output "$migration_dir/bundle"` to keep the verified copy, with the
+database and files under `storage/app` and a summary in `report.json`.
+The bundle contains account hashes and private uploads. Use it in an isolated
+Rust staging instance and review the report before planning a cutover.
+
+Run the importer tests from `rust/` with `cargo build` followed by
+`python3 -B -m unittest discover -s tests -p test_legacy_import.py`.
+
 ## Quick Start
 
 ### Requirements

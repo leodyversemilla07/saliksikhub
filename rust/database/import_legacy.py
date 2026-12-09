@@ -1,0 +1,302 @@
+"""Rehearse or bundle a SaliksikHub PHP SQLite snapshot for the Rust app."""
+
+import argparse
+from contextlib import closing
+from datetime import datetime, timezone
+import filecmp
+import json
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import sys
+from tempfile import TemporaryDirectory
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+TABLES = (
+    "institutions", "journals", "users", "platform_settings", "journal_user",
+    "journal_pages", "journal_page_sections", "journal_menus", "announcements",
+    "issues", "manuscripts", "reviews", "editorial_decisions", "manuscript_revisions",
+    "notifications", "expertises", "expertise_user",
+)
+RUNTIME_TABLES = {
+    "migrations", "sessions", "cache", "cache_locks", "jobs", "job_batches",
+    "failed_jobs", "password_reset_tokens",
+}
+REQUIRED_SOURCE_TABLES = {"institutions", "journals", "users", "issues", "manuscripts"}
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
+BCRYPT = re.compile(r"\$2[aby]\$(?:0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}")
+SAFE_IMAGE_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+class ImportFailure(Exception):
+    """A migration prerequisite or data validation failed."""
+
+
+def identifier(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def open_snapshot(path):
+    return sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)
+
+
+def tables(connection):
+    return {
+        name for (name,) in connection.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")
+        if not name.startswith("sqlite_")
+    }
+
+
+def columns(connection, table):
+    return dict(connection.execute('SELECT name, type FROM pragma_table_info(?)', (table,)))
+
+
+def count(connection, table):
+    return connection.execute(f"SELECT count(*) FROM {identifier(table)}").fetchone()[0]
+
+
+def timestamp(value, legacy_zone):
+    # Rust compares SQLite timestamps as UTC text, including in publication scheduling queries.
+    if isinstance(value, (float, int)):
+        value = datetime.fromtimestamp(value, timezone.utc)
+    else:
+        value = datetime.fromisoformat(value)
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=legacy_zone)
+    value = value.astimezone(timezone.utc)
+    precision = "seconds" if not value.microsecond else (
+        "microseconds" if value.microsecond % 1000 else "milliseconds"
+    )
+    return value.isoformat(timespec=precision)
+
+
+class Uploads:
+    def __init__(self, destination, legacy_storage, objects):
+        self.destination = destination
+        self.private = legacy_storage / "private" if legacy_storage else None
+        self.public = legacy_storage / "public" if legacy_storage else None
+        self.objects = objects
+        self.copied = set()
+
+    def copy(self, key, *, disk="private", public_source=False, image_prefix=None, extensions=IMAGE_EXTENSIONS):
+        if not isinstance(key, str) or "\\" in key or any(part in ("", ".", "..") for part in key.split("/")):
+            raise ImportFailure("an upload path is not a relative storage key")
+        if image_prefix:
+            name = key.removeprefix(image_prefix)
+            if (name == key or not SAFE_IMAGE_NAME.fullmatch(name)
+                    or not name.lower().endswith(extensions)):
+                raise ImportFailure("an image path or format is unsupported by the Rust app")
+
+        roots = [self.public] if public_source else [self.private, self.public, self.objects]
+        sources = []
+        for root in filter(None, roots):
+            root = root.resolve()
+            source = (root / key).resolve()
+            if not source.is_relative_to(root):
+                raise ImportFailure("an upload points outside its storage root")
+            if source.is_file():
+                sources.append(source)
+        if not sources:
+            raise ImportFailure("a referenced upload is missing from the snapshot")
+        if any(not filecmp.cmp(sources[0], source, shallow=False) for source in sources[1:]):
+            raise ImportFailure("different files share the same storage key")
+
+        target = self.destination / disk / key
+        if target in self.copied:
+            if not filecmp.cmp(sources[0], target, shallow=False):
+                raise ImportFailure("different uploads map to the same destination")
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(sources[0], target)
+        self.copied.add(target)
+
+
+def adapt_row(table, row, destination_columns, legacy_zone, uploads):
+    result = {column: row[column] for column in destination_columns if column in row}
+    if table == "users":
+        result["name"] = " ".join(part.strip() for part in (row["firstname"], row["lastname"]) if part)
+        if not result["name"]:
+            raise ImportFailure("an account has no name")
+        result["email"] = row["email"].strip().lower()
+        if not BCRYPT.fullmatch(row["password"] or ""):
+            raise ImportFailure("an account password hash is incompatible with Rust bcrypt")
+        if row.get("two_factor_secret"):
+            raise ImportFailure("an account has two-factor credentials and requires Rust two-factor support")
+        result.pop("remember_token", None)
+        if avatar := row.get("avatar"):
+            avatar = "avatars/" + avatar.removeprefix("avatars/")
+            uploads.copy(avatar, public_source=True, image_prefix="avatars/")
+            result["avatar"] = avatar
+    elif table == "platform_settings":
+        result["id"] = 1
+
+    for column, value in result.items():
+        if value is not None and destination_columns[column].lower() == "datetime":
+            result[column] = timestamp(value, legacy_zone)
+    if table == "journals" and row.get("theme_settings"):
+        theme = json.loads(row["theme_settings"])
+        branding = theme.get("branding", {}) if isinstance(theme, dict) else {}
+        if isinstance(branding, dict) and (favicon := branding.get("favicon")):
+            uploads.copy(favicon, disk="public", public_source=True,
+                         image_prefix=f"journals/{row['id']}/branding/", extensions=(".png", ".ico"))
+
+    for column, prefix in {
+        "institutions": (("logo_path", "institutions/logos/"),),
+        "journals": (("logo_path", "journals/logos/"), ("cover_image_path", "journals/covers/")),
+    }.get(table, ()):
+        if key := row.get(column):
+            uploads.copy(key, disk="public", public_source=True, image_prefix=prefix)
+    for column in {
+        "issues": ("cover_image",),
+        "manuscripts": ("manuscript_path", "final_pdf_path"),
+        "manuscript_revisions": ("manuscript_path",),
+        "reviews": ("annotated_file_path",),
+        "editorial_decisions": ("decision_file_path",),
+    }.get(table, ()):
+        if key := row.get(column):
+            uploads.copy(key)
+    return result
+
+
+def insert(connection, table, row):
+    field_names = ", ".join(map(identifier, row))
+    placeholders = ", ".join("?" for _ in row)
+    connection.execute(
+        f"INSERT INTO {identifier(table)} ({field_names}) VALUES ({placeholders})",
+        tuple(row.values()),
+    )
+
+
+def import_rows(source, destination, legacy_zone, uploads):
+    source_tables = tables(source)
+    missing = REQUIRED_SOURCE_TABLES - source_tables
+    if missing:
+        raise ImportFailure("legacy schema is missing " + ", ".join(sorted(missing)))
+    target_tables = tables(destination)
+    if missing := set(TABLES) - target_tables:
+        raise ImportFailure("Rust template needs migrations for " + ", ".join(sorted(missing)))
+    for table in sorted(target_tables - {"migrations", "expertises"}):
+        if count(destination, table):
+            raise ImportFailure(f"Rust template already contains rows in {table}")
+    if "platform_settings" in source_tables and count(source, "platform_settings") > 1:
+        raise ImportFailure("the legacy snapshot has multiple platform settings rows")
+
+    fallback_expertises = []
+    if "expertises" in source_tables and count(source, "expertises"):
+        fallback_expertises = destination.execute(
+            "SELECT name, slug, created_at, updated_at FROM expertises"
+        ).fetchall()
+        destination.execute("DELETE FROM expertises")
+
+    imported = {}
+    omitted = {}
+    omitted_columns = {}
+    for table in TABLES:
+        if table not in source_tables:
+            continue
+        target_columns = columns(destination, table)
+        legacy_only = set(columns(source, table)) - target_columns.keys()
+        for column in sorted(legacy_only):
+            if source.execute(
+                f"SELECT 1 FROM {identifier(table)} WHERE {identifier(column)} IS NOT NULL LIMIT 1"
+            ).fetchone():
+                omitted_columns.setdefault(table, []).append(column)
+        transferred = 0
+        for source_row in source.execute(f"SELECT * FROM {identifier(table)}"):
+            row = dict(source_row)
+            if table == "notifications" and row.get("notifiable_type") != "App\\Models\\User":
+                omitted["non_user_notifications"] = omitted.get("non_user_notifications", 0) + 1
+                continue
+            try:
+                if row.get("id") is None:
+                    raise ImportFailure("missing primary key")
+                converted = adapt_row(table, row, target_columns, legacy_zone, uploads)
+                insert(destination, table, converted)
+            except (ImportFailure, sqlite3.IntegrityError) as error:
+                raise ImportFailure(f"{table} row {row.get('id', '?')}: {error}") from error
+            except (KeyError, TypeError, ValueError, OSError) as error:
+                raise ImportFailure(f"{table} row {row.get('id', '?')}: invalid metadata or unreadable file") from error
+            transferred += 1
+        imported[table] = transferred
+
+    for expertise in fallback_expertises:
+        destination.execute(
+            "INSERT INTO expertises (name, slug, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+            expertise,
+        )
+    if not destination.execute("SELECT 1 FROM users WHERE role = 'super_admin' LIMIT 1").fetchone():
+        raise ImportFailure("the legacy snapshot has no platform administrator")
+    if not imported.get("platform_settings"):
+        insert(destination, "platform_settings", {"id": 1, "platform_name": "SaliksikHub"})
+    if violation := destination.execute("PRAGMA foreign_key_check").fetchone():
+        raise ImportFailure(f"{violation[0]} row {violation[1]}: missing reference to {violation[2]}")
+
+    for table in sorted(source_tables - set(TABLES) - RUNTIME_TABLES):
+        if rows := count(source, table):
+            omitted[table] = rows
+    return {
+        "imported_rows": imported,
+        "unported_tables_or_records": omitted,
+        "unported_populated_columns": omitted_columns,
+        "files_copied": len(uploads.copied),
+        "unassigned_issues": destination.execute("SELECT count(*) FROM issues WHERE journal_id IS NULL").fetchone()[0],
+        "unassigned_manuscripts": destination.execute(
+            "SELECT count(*) FROM manuscripts WHERE journal_id IS NULL"
+        ).fetchone()[0],
+        "generated_platform_settings": not imported.get("platform_settings"),
+    }
+
+
+def build_bundle(args, bundle):
+    app_storage = bundle / "storage" / "app"
+    app_storage.mkdir(parents=True)
+    uploads = Uploads(app_storage, args.storage, args.objects)
+    with (closing(open_snapshot(args.source)) as source,
+          closing(open_snapshot(args.template)) as template,
+          closing(sqlite3.connect(app_storage / "database.sqlite")) as destination):
+        template.backup(destination)
+        source.row_factory = sqlite3.Row
+        source.execute("BEGIN")
+        # Deferral permits menu parents to have higher IDs than their children.
+        destination.execute("PRAGMA foreign_keys = ON")
+        destination.execute("BEGIN")
+        destination.execute("PRAGMA defer_foreign_keys = ON")
+        report = import_rows(source, destination, ZoneInfo(args.timezone), uploads)
+        destination.commit()
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True, help="legacy PHP SQLite snapshot")
+    parser.add_argument("--template", type=Path, required=True, help="empty, migrated Rust SQLite database")
+    parser.add_argument("--storage", type=Path, help="legacy storage/app directory containing private and public")
+    parser.add_argument("--objects", type=Path, help="local mirror of legacy object storage keys")
+    parser.add_argument("--timezone", default="UTC", help="legacy APP_TIMEZONE for timestamps without an offset")
+    parser.add_argument("--output", type=Path, help="new bundle directory to retain after verification")
+    args = parser.parse_args()
+    try:
+        if args.output is not None and args.output.exists():
+            raise ImportFailure("output directory already exists")
+        parent = args.output.parent if args.output is not None else None
+        with TemporaryDirectory(prefix=".saliksikhub-import-", dir=parent) as temporary:
+            bundle = Path(temporary) / "bundle"
+            bundle.mkdir(mode=0o700)
+            report = build_bundle(args, bundle)
+            report_json = json.dumps(report, indent=2) + "\n"
+            if args.output is not None:
+                (bundle / "report.json").write_text(report_json, encoding="utf-8")
+                if args.output.exists() or args.output.is_symlink():
+                    raise ImportFailure("output directory already exists")
+                bundle.rename(args.output)
+        print(report_json, end="")
+    except (ImportFailure, OSError, sqlite3.Error, ZoneInfoNotFoundError) as error:
+        print(f"Legacy import failed: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

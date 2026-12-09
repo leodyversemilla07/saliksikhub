@@ -1,0 +1,172 @@
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = """
+CREATE TABLE institutions (id INTEGER PRIMARY KEY, name TEXT, slug TEXT);
+INSERT INTO institutions VALUES (9, 'Sample University', 'sample');
+CREATE TABLE journals (id INTEGER PRIMARY KEY, institution_id INTEGER, name TEXT, slug TEXT, logo_path TEXT);
+INSERT INTO journals VALUES (15, 9, 'Sample Journal', 'sample', 'journals/logos/sample.png');
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY, firstname TEXT, lastname TEXT, role TEXT, email TEXT, password TEXT,
+    email_verified_at TEXT, remember_token TEXT, avatar TEXT, two_factor_secret TEXT, bio TEXT
+);
+INSERT INTO users VALUES (
+    42, 'Example', 'Editor', 'super_admin', 'EDITOR@example.test',
+    '$2y$04$abcdefghijklmnopqrstuuD4tR9IlsZB1ooJsLAMJPOpopsLBamnu',
+    '2022-11-20 09:30:00', 'legacy-token', 'sample.png', NULL, 'A legacy biography'
+);
+CREATE TABLE platform_settings (id INTEGER PRIMARY KEY, platform_name TEXT);
+INSERT INTO platform_settings VALUES (7, 'Sample Research Platform');
+CREATE TABLE journal_user (id INTEGER PRIMARY KEY, journal_id INTEGER, user_id INTEGER, role TEXT);
+INSERT INTO journal_user VALUES (8, 15, 42, 'managing_editor');
+CREATE TABLE journal_menus (id INTEGER PRIMARY KEY, journal_id INTEGER, parent_id INTEGER, label TEXT, url TEXT);
+INSERT INTO journal_menus VALUES (1, 15, 2, 'Archive', '/archives'), (2, 15, NULL, 'Journal', NULL);
+CREATE TABLE issues (
+    id INTEGER PRIMARY KEY, journal_id INTEGER, user_id INTEGER, volume_number INTEGER, issue_number INTEGER,
+    issue_title TEXT, slug TEXT, description TEXT, publication_date TEXT, status TEXT
+);
+INSERT INTO issues VALUES (18, 15, 42, 1, 1, 'First Issue', 'first', 'Journal issue', '2023-09-01', 'published');
+CREATE TABLE manuscripts (
+    id INTEGER PRIMARY KEY, journal_id INTEGER, issue_id INTEGER, user_id INTEGER, title TEXT, slug TEXT,
+    authors TEXT, abstract TEXT, keywords TEXT, status TEXT, manuscript_path TEXT, final_pdf_path TEXT
+);
+INSERT INTO manuscripts VALUES (
+    23, 15, 18, 42, 'The sample article', 'sample-article', '["Example Editor"]', 'Abstract', 'sample',
+    'published', 'manuscripts/original.pdf', 'manuscripts/final.pdf'
+);
+CREATE TABLE manuscript_revisions (
+    id INTEGER PRIMARY KEY, manuscript_id INTEGER, user_id INTEGER, manuscript_path TEXT, submitted_at TEXT
+);
+INSERT INTO manuscript_revisions VALUES (6, 23, 42, 'manuscripts/original.pdf', '2023-06-01 13:00:00');
+CREATE TABLE expertises (id INTEGER PRIMARY KEY, name TEXT, slug TEXT);
+INSERT INTO expertises VALUES (57, 'Ecology', 'ecology'), (100, 'Education', 'education');
+CREATE TABLE expertise_user (id INTEGER PRIMARY KEY, expertise_id INTEGER, user_id INTEGER);
+INSERT INTO expertise_user VALUES (12, 57, 42), (13, 100, 42);
+CREATE TABLE payment_log (id INTEGER PRIMARY KEY);
+INSERT INTO payment_log VALUES (5);
+CREATE TABLE sessions (id TEXT PRIMARY KEY);
+INSERT INTO sessions VALUES ('legacy-session');
+"""
+
+
+class LegacyImportTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = TemporaryDirectory(prefix="saliksikhub-import-test-")
+        cls.addClassCleanup(temporary.cleanup)
+        cls.template = Path(temporary.name) / "template.sqlite"
+        binary = Path(os.environ.get("SALIKSIKHUB_BINARY", ROOT / "target/debug/saliksikhub"))
+        subprocess.run(
+            [str(binary.resolve()), "migrate"], cwd=ROOT, check=True, capture_output=True, text=True,
+            env={**os.environ, "APP_ENV": "testing", "DB_CONNECTION": "sqlite",
+                 "DATABASE_URL": cls.template.as_uri().replace("file:", "sqlite:", 1) + "?mode=rwc"},
+        )
+
+    def setUp(self):
+        temporary = TemporaryDirectory(prefix="legacy-php-fixture-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.source = self.root / "legacy.sqlite"
+        self.output = self.root / "bundle"
+        self.storage = self.root / "storage"
+        self.objects = self.root / "objects"
+        with closing(sqlite3.connect(self.source)) as source:
+            source.executescript(FIXTURE)
+        for path, contents in {
+            self.storage / "private/manuscripts/original.pdf": b"%PDF-1.7\nOriginal",
+            self.objects / "manuscripts/final.pdf": b"%PDF-1.7\nPublished",
+            self.storage / "public/avatars/sample.png": b"Avatar",
+            self.storage / "public/journals/logos/sample.png": b"Logo",
+        }.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
+
+    def run_import(self, *arguments):
+        return subprocess.run(
+            [sys.executable, str(ROOT / "database/import_legacy.py"), "--source", str(self.source),
+             "--template", str(self.template), "--storage", str(self.storage),
+             "--objects", str(self.objects), "--timezone", "Asia/Manila", *arguments],
+            check=False, capture_output=True, text=True,
+        )
+
+    def change_source(self, sql):
+        with closing(sqlite3.connect(self.source)) as source, source:
+            source.execute(sql)
+
+    def test_bundle_keeps_relations_credentials_and_file_visibility(self):
+        source_before = self.source.read_bytes()
+        template_before = self.template.read_bytes()
+        rehearsal = self.run_import()
+        self.assertEqual(0, rehearsal.returncode, rehearsal.stderr)
+        self.assertFalse(self.output.exists())
+
+        transfer = self.run_import("--output", str(self.output))
+        self.assertEqual(0, transfer.returncode, transfer.stderr)
+        report = json.loads(transfer.stdout)
+        self.assertEqual(report, json.loads(rehearsal.stdout))
+        self.assertEqual({"payment_log": 1}, report["unported_tables_or_records"])
+        self.assertEqual({"users": ["bio"]}, report["unported_populated_columns"])
+        self.assertEqual(4, report["files_copied"])
+        self.assertEqual(source_before, self.source.read_bytes())
+        self.assertEqual(template_before, self.template.read_bytes())
+
+        app_storage = self.output / "storage/app"
+        with closing(sqlite3.connect(app_storage / "database.sqlite")) as bundle:
+            self.assertEqual([], bundle.execute("PRAGMA foreign_key_check").fetchall())
+            self.assertEqual((1, "Sample Research Platform"), bundle.execute(
+                "SELECT id, platform_name FROM platform_settings"
+            ).fetchone())
+            self.assertEqual(("Example Editor", "editor@example.test", "2022-11-20T01:30:00+00:00", None,
+                              "avatars/sample.png", "$2y$04$abcdefghijklmnopqrstuuD4tR9IlsZB1ooJsLAMJPOpopsLBamnu"),
+                             bundle.execute(
+                                 "SELECT name, email, email_verified_at, remember_token, avatar, password "
+                                 "FROM users WHERE id = 42"
+                             ).fetchone())
+            self.assertEqual((23, 18, 15, 42), bundle.execute(
+                "SELECT id, issue_id, journal_id, user_id FROM manuscripts"
+            ).fetchone())
+            self.assertEqual([(57, "Ecology"), (100, "Education")], bundle.execute(
+                "SELECT e.id, e.name FROM expertises AS e JOIN expertise_user AS eu ON e.id = eu.expertise_id "
+                "WHERE eu.user_id = 42 ORDER BY e.id"
+            ).fetchall())
+            self.assertEqual((0,), bundle.execute("SELECT count(*) FROM sessions").fetchone())
+        self.assertEqual(b"Avatar", (app_storage / "private/avatars/sample.png").read_bytes())
+        self.assertEqual(b"Logo", (app_storage / "public/journals/logos/sample.png").read_bytes())
+        self.assertEqual(b"%PDF-1.7\nPublished", (app_storage / "private/manuscripts/final.pdf").read_bytes())
+        self.assertFalse((app_storage / "public/manuscripts").exists())
+        self.assertFalse((app_storage / "public/avatars").exists())
+
+    def test_missing_attachment_and_orphaned_reference_abort_before_publishing(self):
+        (self.objects / "manuscripts/final.pdf").unlink()
+        failure = self.run_import("--output", str(self.output))
+        self.assertEqual(1, failure.returncode)
+        self.assertIn("manuscripts row 23: a referenced upload is missing", failure.stderr)
+        self.assertFalse(self.output.exists())
+        self.change_source("UPDATE manuscripts SET final_pdf_path = NULL, issue_id = 999")
+        failure = self.run_import("--output", str(self.output))
+        self.assertEqual(1, failure.returncode)
+        self.assertIn("manuscripts row 23: missing reference to issues", failure.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_path_traversal_and_preserves_two_factor_requirement(self):
+        self.change_source("UPDATE users SET avatar = '../original.pdf'")
+        failure = self.run_import()
+        self.assertEqual(1, failure.returncode)
+        self.assertIn("upload path is not a relative storage key", failure.stderr)
+        self.change_source("UPDATE users SET avatar = NULL, two_factor_secret = 'php-encrypted-secret'")
+        failure = self.run_import()
+        self.assertEqual(1, failure.returncode)
+        self.assertIn("requires Rust two-factor support", failure.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
