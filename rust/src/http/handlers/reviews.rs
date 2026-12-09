@@ -9,7 +9,7 @@ use laravel::time::{
 };
 use serde::Serialize;
 
-use super::{editorial, journals, member_admin};
+use super::{editorial, journals, member_admin, notifications};
 use crate::models::User;
 
 const ASSIGNABLE: [&str; 4] = [
@@ -198,12 +198,21 @@ pub async fn assign(
             laravel::validation::invalid!(reviewer_ids => "Every reviewer must be an active member of this journal and cannot be the submitting author.");
         }
         for reviewer in reviewers {
-            db::table("reviews")
+            let inserted = db::table("reviews")
                 .insert_or_ignore(values! {
                     manuscript_id: id, reviewer_id: reviewer, review_round: form.review_round,
                     due_date: due, invitation_sent_at: now, created_at: now, updated_at: now,
                 })
                 .await?;
+            if inserted != 0 {
+                let review_id: i64 = db::table("reviews").filter(col("manuscript_id").eq(id)
+                    & col("reviewer_id").eq(reviewer) & col("review_round").eq(form.review_round))
+                    .value("id").await?.or_abort(404)?;
+                let title = db::table("manuscripts").filter(col("id").eq(id)).value::<String>("title").await?.or_abort(404)?;
+                let message = format!("You were invited to review “{title}”.");
+                notifications::to_user(reviewer, journal.id, "review_invitation", "Peer review invitation",
+                    &message, &format!("/reviewer/reviews/{review_id}")).await?;
+            }
         }
         Ok(())
     })
@@ -344,15 +353,31 @@ pub async fn extension(
     let journal = reviewer_journal(&user, form.request()).await?;
     let due = future_due_date(form.new_due_date, "new_due_date")?;
     let query = update_query(journal.id, user.id, id).await?;
-    ensure_updated(
-        query
-            .filter(col("status").is_in(ACTIVE))
-            .update(values! {
-                due_date: due, extension_requested: true, extension_reason: &form.reason,
-                updated_at: laravel::now().timestamp(),
-            })
-            .await?,
-    )?;
+    db::transaction(async |_| {
+        ensure_updated(
+            query
+                .filter(col("status").is_in(ACTIVE))
+                .update(values! {
+                    due_date: due, extension_requested: true, extension_reason: &form.reason,
+                    updated_at: laravel::now().timestamp(),
+                })
+                .await?,
+        )?;
+        let manuscript = review_query(journal.id, user.id, id)
+            .value::<i64>("m.id")
+            .await?
+            .or_abort(404)?;
+        notifications::to_editors(
+            journal.id,
+            manuscript,
+            user.id,
+            "review_extension",
+            "Review extension requested",
+            "A reviewer requested more time for",
+        )
+        .await
+    })
+    .await?;
     Ok(review_redirect(id))
 }
 
@@ -373,23 +398,40 @@ pub async fn submit(
         None => None,
     };
     let now = laravel::now().timestamp();
-    let updated = query
-        .update(values! {
-            status: "completed", recommendation: &form.recommendation,
-            author_comments: &form.author_comments, confidential_comments: form.confidential_comments.as_deref(),
-            quality_rating: form.quality_rating, originality_rating: form.originality_rating,
-            methodology_rating: form.methodology_rating, significance_rating: form.significance_rating,
-            annotated_file_path: annotation.as_deref(), review_submitted_at: now, updated_at: now,
-        })
-        .await;
-    if !matches!(updated, Ok(rows) if rows > 0) {
+    let submitted = db::transaction(async |_| {
+        let updated = query
+            .update(values! {
+                status: "completed", recommendation: &form.recommendation,
+                author_comments: &form.author_comments, confidential_comments: form.confidential_comments.as_deref(),
+                quality_rating: form.quality_rating, originality_rating: form.originality_rating,
+                methodology_rating: form.methodology_rating, significance_rating: form.significance_rating,
+                annotated_file_path: annotation.as_deref(), review_submitted_at: now, updated_at: now,
+            })
+            .await?;
+        ensure_updated(updated)?;
+        let manuscript = review_query(journal.id, user.id, id)
+            .value::<i64>("m.id")
+            .await?
+            .or_abort(404)?;
+        notifications::to_editors(
+            journal.id,
+            manuscript,
+            user.id,
+            "review_submitted",
+            "Peer review submitted",
+            "A completed peer review is available for",
+        )
+        .await
+    })
+    .await;
+    if let Err(error) = submitted {
         if let Some(path) = annotation {
-            if let Err(error) = storage::delete(&path).await {
-                tracing::error!(?error, "failed to remove an unrecorded review attachment");
+            if let Err(cleanup_error) = storage::delete(&path).await {
+                tracing::error!(?cleanup_error, "failed to remove an unrecorded review attachment");
             }
         }
+        return Err(error);
     }
-    ensure_updated(updated?)?;
     Ok(Redirect::to("/reviewer/reviews/history"))
 }
 

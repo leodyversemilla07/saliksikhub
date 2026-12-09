@@ -8,7 +8,7 @@ use laravel::validation::ValidRequest;
 
 use crate::models::User;
 
-use super::{administration, member_admin};
+use super::{administration, member_admin, notifications};
 
 #[laravel::input]
 #[validate(anyone)]
@@ -68,11 +68,12 @@ pub async fn dashboard(Authenticated(user): Authenticated<User>) -> laravel::Res
             )
             .exists()
             .await?;
+    let unread_notifications = notifications::unread_count(user.id).await?;
     let reviews_journal = member_admin::has_review_membership(&user).await?;
     Ok(inertia::render(
         "Dashboard",
         props! {
-            name => user.name, role => user.role, administersJournal => administers_journal, editsJournal => edits_journal, reviewsJournal => reviews_journal,
+            name => user.name, role => user.role, administersJournal => administers_journal, editsJournal => edits_journal, reviewsJournal => reviews_journal, unreadNotifications => unread_notifications,
         },
     ))
 }

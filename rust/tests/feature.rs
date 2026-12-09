@@ -448,6 +448,14 @@ async fn assigned_reviewers_can_complete_a_report_without_exposing_it_to_the_aut
         .await
         .assert_redirect();
     app.assert_database_count("reviews", 1).await;
+    app.assert_database_count("notifications", 1).await;
+    app.get("/api/notifications")
+        .acting_as(&reviewer)
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "unreadCount": 1, "notifications": [{"title": "Peer review invitation", "read": false}]
+        }));
     let review: i64 = db::table("reviews")
         .filter(db::col("reviewer_id").eq(reviewer.id))
         .value("id")
@@ -1373,5 +1381,267 @@ async fn journal_images_and_favicon_are_served_for_active_journals(app: Applicat
         .assert_redirect();
     app.get(format!("{public}/favicon")).await.assert_status(404);
     app.get(format!("{public}/assets/cover")).await.assert_status(404);
+    Ok(())
+}
+
+#[laravel::test]
+async fn workflow_notifications_are_private_and_can_be_read_once(app: Application) -> laravel::Result<()> {
+    let _other_journal = journal("other").await?;
+    let journal = journal("primary").await?;
+    let editor = cms_editor(journal).await?;
+    let author = User::factory().create().await?;
+    let unrelated = User::factory().create().await?;
+    let manuscript = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                journal_id: journal, user_id: author.id, title: "Research paper",
+                abstract: "Study abstract", authors: "A. Santos", keywords: "research",
+                status: "in_review",
+            },
+            "id",
+        )
+        .await?;
+    let url = format!("/editor/manuscripts/{manuscript}/decision");
+    app.post(&url)
+        .acting_as(&editor)
+        .with_session(json!({"selected_journal_id": journal}))
+        .form([("decision", "accept"), ("comments", "The manuscript is accepted.")])
+        .await
+        .assert_redirect();
+    let id: String = db::table("notifications")
+        .filter(db::col("notifiable_id").eq(author.id))
+        .value("id")
+        .await?
+        .unwrap();
+
+    app.get("/notifications").await.assert_redirect_to("/login");
+    app.get("/api/notifications")
+        .acting_as(&unrelated)
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "unreadCount": 0, "notifications": [],
+        }));
+    app.get("/notifications")
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("unreadCount", 1)
+        .equals("notifications.0.title", "Editorial decision");
+    app.post(format!("/api/notifications/{id}/read"))
+        .acting_as(&unrelated)
+        .await
+        .assert_status(404);
+    app.post(format!("/notifications/{id}/open"))
+        .acting_as(&unrelated)
+        .await
+        .assert_status(404);
+
+    app.post(format!("/notifications/{id}/open"))
+        .acting_as(&author)
+        .await
+        .assert_redirect_to(format!("/author/manuscripts/{manuscript}"))
+        .assert_session_has("selected_journal_id", journal);
+    app.get("/api/notifications")
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "unreadCount": 0, "notifications": [{"read": true}]
+        }));
+    let read_at = db::table("notifications")
+        .filter(db::col("id").eq(&id))
+        .value::<laravel::time::Timestamp>("read_at")
+        .await?
+        .unwrap();
+    app.post(format!("/api/notifications/{id}/read"))
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_json(json!({"success": true}));
+    app.post("/api/notifications/read-all")
+        .acting_as(&author)
+        .await
+        .assert_ok();
+    let read_at_after = db::table("notifications")
+        .filter(db::col("id").eq(&id))
+        .value::<laravel::time::Timestamp>("read_at")
+        .await?
+        .unwrap();
+    assert_eq!(read_at, read_at_after);
+    Ok(())
+}
+
+#[laravel::test]
+async fn profile_updates_persist_expertise_and_require_reverification_after_email_changes(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::{auth::VerificationEmail, mail};
+
+    let mail = mail::fake();
+    let user = User::factory().create().await?;
+    let expertise = db::table("expertises")
+        .filter(db::col("slug").eq("marine-biology"))
+        .value::<i64>("id")
+        .await?
+        .unwrap();
+
+    app.get("/profile").await.assert_redirect_to("/login");
+    app.get("/profile")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Profile")
+        .missing("account.password")
+        .missing("account.remember_token");
+
+    let change = json!({
+        "firstname": "Ana", "lastname": "Rivera", "email": "ana-new@example.test",
+        "notifications": false, "expertises": [expertise],
+    });
+    app.patch("/profile")
+        .acting_as(&user)
+        .json(change.clone())
+        .await
+        .assert_status(422);
+    app.assert_database_has("users", json!({ "id": user.id, "email": user.email }))
+        .await;
+
+    let mut authorized = change;
+    authorized["current_password"] = json!("password");
+    app.patch("/profile")
+        .acting_as(&user)
+        .json(authorized)
+        .await
+        .assert_redirect_to("/profile");
+    app.assert_database_has(
+        "users",
+        json!({
+            "id": user.id, "name": "Ana Rivera", "email": "ana-new@example.test",
+            "email_verified_at": null, "notifications": false,
+        }),
+    )
+    .await;
+    app.assert_database_has(
+        "expertise_user",
+        json!({ "user_id": user.id, "expertise_id": expertise }),
+    )
+    .await;
+    let emails = mail.queued::<VerificationEmail>();
+    assert_eq!(emails.len(), 1);
+    assert!(!emails[0].mailable().url.is_empty());
+
+    let login = app
+        .post("/login")
+        .form([("email", "ana-new@example.test"), ("password", "password")])
+        .await;
+    login.assert_authenticated();
+    app.get("/dashboard")
+        .with_cookies_from(&login)
+        .await
+        .assert_redirect_to("/verify-email");
+
+    app.patch("/profile")
+        .with_cookies_from(&login)
+        .json(json!({
+            "firstname": "Ana", "lastname": "Rivera", "email": "ana-new@example.test", "expertises": [],
+        }))
+        .await
+        .assert_redirect_to("/profile");
+    app.assert_database_missing("expertise_user", json!({ "user_id": user.id }))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn users_can_change_a_password_but_cannot_cascade_delete_journal_records(
+    app: Application,
+) -> laravel::Result<()> {
+    let author = User::factory().create().await?;
+    let secondary = User::factory().create().await?;
+    let journal = journal("primary").await?;
+    db::table("manuscripts")
+        .insert(values! {
+            journal_id: journal, user_id: author.id, title: "Retain this record",
+            abstract: "Summary", authors: "A. Santos", keywords: "research",
+        })
+        .await?;
+
+    app.put("/user/password")
+        .acting_as(&author)
+        .form([
+            ("current_password", "invalid"),
+            ("password", "new-test-password"),
+            ("password_confirmation", "new-test-password"),
+        ])
+        .await
+        .assert_invalid(&["current_password"]);
+    app.put("/user/password")
+        .acting_as(&author)
+        .form([
+            ("current_password", "password"),
+            ("password", "new-test-password"),
+            ("password_confirmation", "new-test-password"),
+        ])
+        .await
+        .assert_redirect_to("/profile");
+    let login = app
+        .post("/login")
+        .form([("email", author.email.as_str()), ("password", "new-test-password")])
+        .await;
+    login.assert_authenticated();
+    app.delete("/profile")
+        .with_cookies_from(&login)
+        .form([("password", "new-test-password")])
+        .await
+        .assert_invalid(&["password"]);
+    app.assert_database_has("manuscripts", json!({ "user_id": author.id }))
+        .await;
+
+    app.delete("/profile")
+        .acting_as(&secondary)
+        .form([("password", "password")])
+        .await
+        .assert_redirect_to("/")
+        .assert_guest();
+    app.assert_database_missing("users", json!({ "id": secondary.id }))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn profile_images_remain_private_to_the_signed_in_account(app: Application) -> laravel::Result<()> {
+    use laravel::http::client::Attachment;
+    use laravel::storage;
+    let _disk = storage::fake("local")?;
+    let author = User::factory().create().await?;
+    let other = User::factory().create().await?;
+
+    let login = app
+        .post("/login")
+        .form([("email", author.email.as_str()), ("password", "password")])
+        .await;
+    login.assert_authenticated();
+
+    app.post("/profile/avatar")
+        .with_cookies_from(&login)
+        .attach("avatar", Attachment::fake_image("profile.png", 160, 160))
+        .await
+        .assert_redirect_to("/profile");
+    app.get("/profile/avatar")
+        .with_cookies_from(&login)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "image/png");
+    app.get("/profile/avatar").acting_as(&other).await.assert_status(404);
+    app.get("/profile/avatar").await.assert_redirect_to("/login");
+    let path = db::table("users")
+        .filter(db::col("id").eq(author.id))
+        .value::<String>("avatar")
+        .await?
+        .unwrap();
+    app.get(format!("/storage/{path}")).await.assert_status(404);
     Ok(())
 }

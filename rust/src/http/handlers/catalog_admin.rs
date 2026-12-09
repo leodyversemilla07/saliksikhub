@@ -181,7 +181,7 @@ pub async fn destroy_institution(user: Authenticated<User>, Params(id): Params<i
         Ok(logo)
     })
     .await?;
-    branding::remove(logo.as_deref(), "institutions/logos/").await;
+    branding::remove("public", logo.as_deref(), "institutions/logos/").await;
     Ok(Redirect::to("/admin/institutions"))
 }
 
@@ -320,8 +320,8 @@ pub async fn destroy_journal(user: Authenticated<User>, Params(id): Params<i64>)
         Ok(assets)
     })
     .await?;
-    branding::remove(logo.as_deref(), "journals/logos/").await;
-    branding::remove(cover.as_deref(), "journals/covers/").await;
+    branding::remove("public", logo.as_deref(), "journals/logos/").await;
+    branding::remove("public", cover.as_deref(), "journals/covers/").await;
     Ok(Redirect::to("/admin/journals"))
 }
 

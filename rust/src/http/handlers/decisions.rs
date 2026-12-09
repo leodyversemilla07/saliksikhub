@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::time::{Timestamp, civil::Date};
 use serde::Serialize;
 
-use super::editorial;
+use super::{editorial, notifications};
 use crate::models::User;
 
 const DECIDABLE: [&str; 8] = [
@@ -85,6 +85,8 @@ pub async fn store(
             manuscript_id: id, editor_id: user.id, decision_type: &form.decision, comments_to_author: &form.comments,
             revision_deadline: form.revision_deadline, decision_date: now, status: "Finalized", created_at: now, updated_at: now,
         }).await?;
+        notifications::to_author(journal.id, id, "editorial_decision",
+            "Editorial decision", "An editorial decision is available for").await?;
         Ok(())
     }).await?;
 

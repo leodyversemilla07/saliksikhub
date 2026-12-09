@@ -113,25 +113,25 @@ async fn replace(table: &str, column: &str, id: i64, prefix: &str, image: &Uploa
     .await;
     match result {
         Ok(previous) => {
-            remove(previous.as_deref(), prefix).await;
+            remove("public", previous.as_deref(), prefix).await;
             Ok(())
         }
         Err(error) => {
-            remove(Some(&path), prefix).await;
+            remove("public", Some(&path), prefix).await;
             Err(error)
         }
     }
 }
 
-pub(super) async fn remove(path: Option<&str>, prefix: &str) {
+pub(super) async fn remove(disk: &str, path: Option<&str>, prefix: &str) {
     if let Some(path) = path.filter(|path| image_type(path, prefix).is_some())
-        && let Err(error) = async { storage::disk("public")?.delete(path).await }.await
+        && let Err(error) = async { storage::disk(disk)?.delete(path).await }.await
     {
         tracing::warn!(?error, "could not remove an unused journal image");
     }
 }
 
-fn image_type(path: &str, prefix: &str) -> Option<&'static str> {
+pub(super) fn image_type(path: &str, prefix: &str) -> Option<&'static str> {
     let name = path.strip_prefix(prefix)?;
     if !name
         .bytes()

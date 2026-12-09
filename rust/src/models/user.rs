@@ -17,6 +17,9 @@ pub struct User {
     pub affiliation: Option<String>,
     pub country: Option<String>,
     pub orcid_id: Option<String>,
+    pub avatar: Option<String>,
+    #[default]
+    pub email_notification_enabled: bool,
     #[default]
     pub data_collection: bool,
     #[default]

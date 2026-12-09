@@ -6,7 +6,7 @@ use laravel::storage::{self, FileResponse};
 use laravel::time::civil::Date;
 use serde::Serialize;
 
-use super::{editorial, journals, submissions};
+use super::{editorial, journals, notifications, submissions};
 use crate::models::User;
 
 #[laravel::input]
@@ -53,11 +53,22 @@ pub async fn start_copyediting(
 ) -> laravel::Result<Redirect> {
     let journal = editorial::editing_journal(&user, &request).await?;
     editorial::manuscript(journal.id, id).await?;
-    let changed = target(journal.id, id)
-        .filter(col("status").eq("accepted"))
-        .update(values! { status: "in_copyediting", updated_at: laravel::now().timestamp() })
-        .await?;
-    require_transition(changed)?;
+    db::transaction(async |_| {
+        let changed = target(journal.id, id)
+            .filter(col("status").eq("accepted"))
+            .update(values! { status: "in_copyediting", updated_at: laravel::now().timestamp() })
+            .await?;
+        require_transition(changed)?;
+        notifications::to_author(
+            journal.id,
+            id,
+            "status_change",
+            "Copyediting started",
+            "Copyediting has started for",
+        )
+        .await
+    })
+    .await?;
     Ok(editor_redirect(id))
 }
 
@@ -77,15 +88,20 @@ pub async fn upload(
         .store(format!("manuscripts/finalized/{id}"))
         .await?;
     let now = laravel::now().timestamp();
-    let result = manuscript.update(values! {
-        final_pdf_path: &path, final_manuscript_uploaded_at: now, status: "awaiting_author_approval", updated_at: now,
+    let result = db::transaction(async |_| {
+        let changed = manuscript.update(values! {
+            final_pdf_path: &path, final_manuscript_uploaded_at: now, status: "awaiting_author_approval", updated_at: now,
+        }).await?;
+        require_transition(changed)?;
+        notifications::to_author(journal.id, id, "proof_ready", "Proof ready for approval",
+            "Your publication proof is ready for").await
     }).await;
-    if !matches!(result, Ok(rows) if rows > 0) {
-        if let Err(error) = storage::delete(&path).await {
-            tracing::error!(?error, "failed to remove an unrecorded final manuscript");
+    if let Err(error) = result {
+        if let Err(cleanup_error) = storage::delete(&path).await {
+            tracing::error!(?cleanup_error, "failed to remove an unrecorded final manuscript");
         }
+        return Err(error);
     }
-    require_transition(result?)?;
     Ok(editor_redirect(id))
 }
 
@@ -137,13 +153,25 @@ pub async fn approve(
         return Err(laravel::abort(404));
     }
     let now = laravel::now();
-    let changed = target
+    db::transaction(async |_| {
+        let changed = target
         .filter(col("status").eq("awaiting_author_approval") & col("final_pdf_path").is_not_null())
         .update(
             values! { status: "ready_for_publication", author_approval_date: now.date(), updated_at: now.timestamp() },
         )
         .await?;
-    require_transition(changed)?;
+        require_transition(changed)?;
+        notifications::to_editors(
+            journal.id,
+            id,
+            user.id,
+            "proof_approved",
+            "Publication proof approved",
+            "The author approved the publication proof for",
+        )
+        .await
+    })
+    .await?;
     Ok(Redirect::to(format!("/author/manuscripts/{id}")))
 }
 
@@ -162,15 +190,26 @@ pub async fn publish(
         laravel::validation::invalid!(doi => "This DOI is already assigned to a manuscript.");
     }
     let now = laravel::now().timestamp();
-    let changed = target(journal.id, id)
-        .filter(col("status").eq("ready_for_publication") & col("final_pdf_path").is_not_null())
-        .update(values! {
-            status: "published", doi: &form.doi, volume: &form.volume, issue: &form.issue,
-            page_range: &form.page_range, publication_date: form.publication_date,
-            published_at: now, updated_at: now,
-        })
-        .await?;
-    require_transition(changed)?;
+    db::transaction(async |_| {
+        let changed = target(journal.id, id)
+            .filter(col("status").eq("ready_for_publication") & col("final_pdf_path").is_not_null())
+            .update(values! {
+                status: "published", doi: &form.doi, volume: &form.volume, issue: &form.issue,
+                page_range: &form.page_range, publication_date: form.publication_date,
+                published_at: now, updated_at: now,
+            })
+            .await?;
+        require_transition(changed)?;
+        notifications::to_author(
+            journal.id,
+            id,
+            "publication",
+            "Manuscript published",
+            "Publication is complete for",
+        )
+        .await
+    })
+    .await?;
     Ok(editor_redirect(id))
 }
 

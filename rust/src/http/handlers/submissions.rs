@@ -7,7 +7,7 @@ use laravel::str::Str;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use super::{decisions, journals};
+use super::{decisions, journals, notifications};
 use crate::models::User;
 
 #[derive(db::FromRow, Serialize)]
@@ -101,17 +101,30 @@ pub async fn store(
     let now = laravel::now().timestamp();
     let suffix = laravel::str::ulid().to_string().to_lowercase();
     let title_slug: String = form.title.slug().chars().take(200).collect();
-    let result = db::table("manuscripts")
-        .insert_get_id(
-            values! {
-                user_id: user.id, journal_id: journal.id, title: &form.title,
-                slug: format!("{title_slug}-{suffix}"), authors: &form.authors,
-                "abstract": &form.abstract_text, keywords: &form.keywords, status: "submitted",
-                manuscript_path: &path, submission_date: now, created_at: now, updated_at: now,
-            },
-            "id",
+    let result = db::transaction(async |_| {
+        let id = db::table("manuscripts")
+            .insert_get_id(
+                values! {
+                    user_id: user.id, journal_id: journal.id, title: &form.title,
+                    slug: format!("{title_slug}-{suffix}"), authors: &form.authors,
+                    "abstract": &form.abstract_text, keywords: &form.keywords, status: "submitted",
+                    manuscript_path: &path, submission_date: now, created_at: now, updated_at: now,
+                },
+                "id",
+            )
+            .await?;
+        notifications::to_editors(
+            journal.id,
+            id,
+            user.id,
+            "submission",
+            "New manuscript",
+            "A new submission is ready for screening for",
         )
-        .await;
+        .await?;
+        Ok(id)
+    })
+    .await;
 
     match result {
         Ok(id) => Ok(Redirect::to(format!("/author/manuscripts/{id}"))),
@@ -119,7 +132,7 @@ pub async fn store(
             if let Err(cleanup_error) = storage::delete(&path).await {
                 tracing::error!(error = ?cleanup_error, "failed to remove an unrecorded manuscript upload");
             }
-            Err(error.into())
+            Err(error)
         }
     }
 }
@@ -251,6 +264,15 @@ pub async fn store_revision(
                 submitted_at: now, created_at: now, updated_at: now,
             })
             .await?;
+        notifications::to_editors(
+            journal.id,
+            id,
+            user.id,
+            "revision_submitted",
+            "Revision submitted",
+            "The author submitted a revision for",
+        )
+        .await?;
         Ok(())
     })
     .await;

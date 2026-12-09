@@ -5,6 +5,7 @@ use laravel::storage::{self, FileResponse};
 use serde::Serialize;
 
 use super::journals::{self, Journal};
+use super::notifications;
 use crate::models::User;
 
 const SCREENABLE: [&str; 2] = ["submitted", "under_screening"];
@@ -131,17 +132,26 @@ pub async fn store_screening(
         "rejected"
     };
     let now = laravel::now().timestamp();
-    let rows = journal_manuscripts(journal.id)
-        .filter(col("id").eq(id) & col("status").is_in(SCREENABLE))
-        .update(values! {
-            plagiarism_score: plagiarism, grammar_score: grammar,
-            scope_assessment: &form.scope_assessment, initial_screening_notes: &form.initial_screening_notes,
-            status: status, screened_by: user.id, screened_at: now, updated_at: now,
-        })
-        .await?;
-    if rows == 0 {
-        return Err(laravel::abort(409));
-    }
+    db::transaction(async |_| {
+        let rows = journal_manuscripts(journal.id)
+            .filter(col("id").eq(id) & col("status").is_in(SCREENABLE))
+            .update(values! {
+                plagiarism_score: plagiarism, grammar_score: grammar,
+                scope_assessment: &form.scope_assessment, initial_screening_notes: &form.initial_screening_notes,
+                status: status, screened_by: user.id, screened_at: now, updated_at: now,
+            })
+            .await?;
+        if rows == 0 {
+            return Err(laravel::abort(409));
+        }
+        let message = if status == "under_review" {
+            "Initial screening passed for"
+        } else {
+            "Initial screening ended in rejection for"
+        };
+        notifications::to_author(journal.id, id, "status_change", "Screening completed", message).await
+    })
+    .await?;
 
     Ok(Redirect::to(format!("/editor/manuscripts/{id}")))
 }

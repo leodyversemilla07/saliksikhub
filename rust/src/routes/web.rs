@@ -4,8 +4,8 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, cms_admin, decisions, editorial,
-    install, issues, journals, member_admin, menus, passwords, production, publications, registration, reviews,
-    session, submissions, themes, verification,
+    install, issues, journals, member_admin, menus, notifications, passwords, production, profile, publications,
+    registration, reviews, session, submissions, themes, verification,
 };
 
 pub fn routes(route: &mut Router) {
@@ -30,6 +30,17 @@ pub fn routes(route: &mut Router) {
     });
     route.middleware(Authenticate).group(|route| {
         route.post("/logout", session::destroy);
+        route.get("/profile", profile::edit);
+        route.patch("/profile", profile::update_profile);
+        route.delete("/profile", profile::destroy);
+        route.put("/user/password", profile::update_password);
+        route.get("/profile/avatar", profile::show_avatar);
+        route.post("/profile/avatar", profile::upload_avatar);
+        route.get("/notifications", notifications::index);
+        route.get("/api/notifications", notifications::recent);
+        route.post("/api/notifications/read-all", notifications::read_all);
+        route.post("/api/notifications/{id}/read", notifications::read);
+        route.post("/notifications/{id}/open", notifications::open);
         route.get("/verify-email", verification::notice);
         route
             .post("/verify-email", verification::resend)

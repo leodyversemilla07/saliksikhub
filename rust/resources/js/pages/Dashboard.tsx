@@ -9,12 +9,14 @@ export default function Dashboard({
     administersJournal,
     editsJournal,
     reviewsJournal,
+    unreadNotifications,
 }: {
     name: string;
     role: string;
     administersJournal: boolean;
     editsJournal: boolean;
     reviewsJournal: boolean;
+    unreadNotifications: number;
 }) {
     return (
         <JournalLayout journal={null} title="Dashboard">
@@ -45,6 +47,12 @@ export default function Dashboard({
                             Journal administration
                         </Link>
                     )}
+                    <Link href="/notifications" className="mb-5 block underline">
+                        Notifications{unreadNotifications > 0 ? ` (${unreadNotifications} unread)` : ''}
+                    </Link>
+                    <Link href="/profile" className="mb-5 block underline">
+                        Profile
+                    </Link>
                     <Form action="/logout" method="post">
                         <Button variant="outline" type="submit">
                             Sign out
