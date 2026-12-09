@@ -1,60 +1,29 @@
 # SaliksikHub
 
-**SaliksikHub** (from the Filipino word _"saliksik"_, meaning _research_) is an open-source, self-hosted academic journal management platform. Designed as a modern alternative to OJS, it supports multiple journals within a single installation with a full plugin system, theme system, and guided setup wizard.
+SaliksikHub is a self-hosted, multi-journal research publishing platform. It
+uses Laravel for Rust, Inertia 3, React, TypeScript, Tailwind CSS, and shadcn/ui.
+The app is based on the [shadcn Rust React starter](https://github.com/shadcn/laravel-starter-kits/tree/main/rust-react).
 
-## Features
+## What runs today
 
-- **Multi-journal** – Manage unlimited journals under one or more institutions from a single install
-- **Full workflow** – Submission → Peer Review → Editorial Decision → Copyediting → Publication
-- **Plugin system** – Extend functionality with installable plugins; enable per-journal
-- **Theme system** – Per-journal color, typography, and branding via the admin UI
-- **Installation wizard** – Guided first-run setup for admin account, institution, and journal
-- **Role-based access** – Super Admin, Managing Editor, Editor-in-Chief, Associate Editor, Language Editor, Reviewer, Author
-- **CMS** – Per-journal pages, sections, and navigation menus
-- **Announcements** – Journal-scoped announcements with public display
-- **Platform settings** – Centralized site-wide configuration for super admins
-- **Open source** – MIT licensed, self-hosted, no vendor lock-in
+- First-run setup for a platform administrator, institution, and journal
+- Account registration, verification, password recovery, and two-factor sign-in
+- Journal websites with articles, issues, archives, search, announcements, CMS
+  pages, navigation, branding, and structured article metadata
+- Submission, screening, peer review, revisions, editorial decisions,
+  copyediting, proof approval, and publication
+- Administration for institutions, journals, issues, and journal memberships
 
-## Tech Stack
+Publication versions and galleys, DOI registration, indexing exports, usage
+reports, payments, subscriptions, and the production data transfer remain
+part of the migration.
 
-| Layer    | Technology                                         |
-| -------- | -------------------------------------------------- |
-| Backend  | Laravel 12, PHP 8.4                                |
-| Frontend | React 19, TypeScript, Inertia.js v2                |
-| Styling  | Tailwind CSS v4, shadcn/ui                         |
-| Auth     | Laravel Fortify, Spatie Permission                 |
-| Storage  | S3-compatible (DigitalOcean Spaces, AWS S3, MinIO) |
-| Testing  | Pest v4                                            |
+## Run locally
 
-## Laravel for Rust migration
-
-The migration branch keeps the Rust application under `rust/`, based on shadcn's
-[`rust-react` starter](https://github.com/shadcn/laravel-starter-kits/tree/main/rust-react).
-It runs with its own database so it can be tested alongside the PHP application.
-
-The Rust app uses Laravel for Rust 0.2.0 as locked in `rust/Cargo.lock`. Use the
-bundled documentation for routing, policies, validation, Inertia, storage,
-database migrations, and tests. From `rust/`, run
-`sh .agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh` to locate it.
-[Laravel for Rust 0.2.0 documentation](https://docs.rs/crate/laravel-rust/0.2.0/source/docs/)
-
-The current Rust build includes first-run setup, account registration and email
-verification, the public journal catalog, and the manuscript workflow from
-submission through peer review, revisions, editorial decisions, proof approval,
-and publication. Published articles include structured metadata, and
-`/sitemap.xml` lists public pages for each journal's host. Signed-in users can
-manage their profiles, passwords, and workflow notifications. The administration
-screens cover institutions, journals, issues, announcements, CMS pages and
-sections, navigation menus, journal themes and branding, and member roles.
-Accounts can set up two-factor sign-in from their profile using an authenticator
-app and one-time recovery codes. Publication versions and galleys, DOI
-registration, indexing exports, usage reports, payments, subscriptions, and the
-production database and upload transfer are still pending.
-
-Use Rust 1.99 and a Node.js version supported by `rust/package.json`:
+Use Rust 1.99 and a Node.js version supported by `package.json`. The example
+configuration uses SQLite, local file storage, and a mail log.
 
 ```bash
-cd rust
 npm ci
 npm run build
 if [ ! -f .env ]; then
@@ -65,22 +34,35 @@ cargo run -- migrate
 cargo run -- serve --host 127.0.0.1 --port 3000
 ```
 
-Open `http://127.0.0.1:3000/install` for first-run setup. The example configuration
-uses SQLite and logs outgoing mail. While using the default database queue, run
-`cargo run -- queue:work` in a second terminal to process verification and reset
-emails. Check changes with `cargo fmt --check`,
-`cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`,
-`npm run types:check`, `npm run check`, and `npm run build`.
+Open [first-run setup](http://127.0.0.1:3000/install) to create the initial
+administrator and journal. With the database queue, run `cargo run -- queue:work`
+in another terminal to process verification and reset emails.
 
-### Rehearse a legacy data transfer
+## Develop and verify
 
-The SQLite importer takes a consistent PHP database snapshot and the matching
-file backup. It preserves record IDs and bcrypt passwords for the features
-already ported to Rust. It checks foreign keys and referenced files, and reports
-legacy tables and fields that still need a migration.
+Laravel for Rust is locked to 0.2.0 in `Cargo.lock`. Use the corresponding
+framework documentation for routing, policies, validation, Inertia, storage,
+database migrations, and tests. Run
+`sh .agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh` to locate the
+bundled guides. [Laravel for Rust 0.2.0 documentation](https://docs.rs/crate/laravel-rust/0.2.0/source/docs/)
 
-From `rust/`, create an empty database with the Rust migrations and run the
-rehearsal with Python 3.10 or newer:
+```bash
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+npm run types:check
+npm run check
+npm run build
+```
+
+## Transfer legacy data
+
+The importer reads a consistent legacy SQLite snapshot and the matching file
+backup. It preserves record IDs and bcrypt passwords for ported features,
+checks foreign keys and file references, and reports data that still needs a
+migration. Python 3.10 or newer is required for the importer.
+
+Create a fresh SQLite template with the Rust migrations and run the rehearsal:
 
 ```bash
 migration_dir=$(mktemp -d)
@@ -91,129 +73,26 @@ python3 database/import_legacy.py \
     --storage /path/to/legacy/storage/app
 ```
 
-Pass `--objects /path/to/object-storage-backup` if the PHP app stored files in
-DigitalOcean Spaces or S3. The directory should mirror the object keys. Pass
-`--timezone` with the PHP app's `APP_TIMEZONE` if it differs from UTC.
-Add `--output "$migration_dir/bundle"` to keep the verified copy, with the
-database and files under `storage/app` and a summary in `report.json`.
-The bundle contains account hashes and private uploads. Use it in an isolated
-Rust staging instance and review the report before planning a cutover.
+Pass `--objects /path/to/object-storage-backup` for uploads from an object store.
+The directory should mirror its object keys. Pass `--timezone` with the legacy
+app's `APP_TIMEZONE` if it differs from UTC.
 
 For confirmed Fortify two-factor accounts, build the Rust binary and pass
 `--fortify-converter target/debug/saliksikhub`. Set
-`SALIKSIKHUB_LEGACY_APP_KEY` to the PHP encryption key and `APP_KEY` to the key
-the destination Rust app will use. The converter re-encrypts existing
-authenticator keys and unused recovery codes. For a PHP cipher other than
-AES-256-CBC, set `SALIKSIKHUB_LEGACY_CIPHER` as well. The report counts any
-unconfirmed setups so those users can start setup again in Rust.
+`SALIKSIKHUB_LEGACY_APP_KEY` to the PHP encryption key and `APP_KEY` to the key the
+destination Rust app will use. For a PHP cipher other than AES-256-CBC, set
+`SALIKSIKHUB_LEGACY_CIPHER` as well. The converter re-encrypts authenticator
+keys and unused recovery codes. The report counts unconfirmed setups so those
+users can start setup again.
 
-Run the importer tests from `rust/` with `cargo build` followed by
+Add `--output "$migration_dir/bundle"` to keep the verified copy. Its database
+and files are under `storage/app` and its report is in `report.json`. Keep the
+bundle private because it contains account hashes and private uploads.
+
+Run the importer tests with `cargo build --locked` followed by
 `python3 -B -m unittest discover -s tests -p test_legacy_import.py`.
-
-## Quick Start
-
-### Requirements
-
-- PHP 8.2+
-- Composer
-- Node.js 18+
-- MySQL 8+ (or PostgreSQL / SQLite)
-
-### Installation
-
-```bash
-# 1. Clone
-git clone https://github.com/leodyversemilla07/saliksikhub.git
-cd saliksikhub
-
-# 2. Install dependencies
-composer install
-npm install
-
-# 3. Configure environment
-cp .env.example .env
-php artisan key:generate
-
-# Edit .env — set DB_*, MAIL_*, and storage credentials
-
-# 4. Run migrations
-php artisan migrate
-
-# 5. Build frontend
-npm run build
-
-# 6. Start server
-php artisan serve
-```
-
-Visit `http://localhost:8000` — the installation wizard will guide you through first-time setup.
-
-### Development
-
-```bash
-composer run dev   # starts PHP server, queue worker, and Vite in parallel
-```
-
-## Architecture
-
-```
-Institution
-└── Journal (multiple per institution)
-    ├── Manuscripts (submission → publication workflow)
-    ├── Issues
-    ├── CMS (pages, sections, menus)
-    ├── Announcements
-    ├── Plugins (per-journal enable/disable)
-    └── Theme settings
-```
-
-**Middleware chain:** `EnsureInstalled` → `SetCurrentJournal` → `HandleInertiaRequests`
-
-**Role hierarchy:**
-
-- `super_admin` – platform-wide, manages all institutions/journals
-- `managing_editor` / `editor_in_chief` – journal-level editorial oversight
-- `associate_editor` / `language_editor` – workflow roles
-- `reviewer` / `author` – submission roles
-
-## Plugin System
-
-Plugins live in `app/Plugins/` and implement `PluginInterface`. They register hooks via the `Hook` class:
-
-```php
-Hook::addAction('manuscript.submitted', function ($manuscript) { ... });
-Hook::addFilter('submission.form.fields', function ($fields) { ... });
-```
-
-See [`docs/PLUGIN_ARCHITECTURE.md`](docs/PLUGIN_ARCHITECTURE.md) for full documentation.
-
-## Testing
-
-```bash
-php artisan test --compact          # all tests
-php artisan test --filter=FeatureName   # single file/group
-```
-
-Tests include `PluginAdminRoutesTest`.
-
-## Contributing
-
-1. Fork the repository
-2. Create a branch: `git checkout -b feature/my-feature`
-3. Write tests for your changes
-4. Run `php vendor/bin/pint --dirty` to fix formatting
-5. Submit a pull request
-
-## Documentation
-
-| Document                                                     | Description                            |
-| ------------------------------------------------------------ | -------------------------------------- |
-| [`docs/PLUGIN_ARCHITECTURE.md`](docs/PLUGIN_ARCHITECTURE.md) | Plugin system design and API reference |
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
-
----
-
-_From the Filipino word "saliksik" — research._
+SaliksikHub and its starter kit are distributed under the MIT License. See
+[the project license](LICENSE) and [the starter kit license](LICENSE.md).
