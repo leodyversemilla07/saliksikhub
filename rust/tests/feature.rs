@@ -60,6 +60,11 @@ async fn journal_pages_and_announcements_are_scoped_to_the_active_journal(app: A
         .with_session(first_journal.clone())
         .await
         .assert_status(404);
+    app.get("/sitemap.xml")
+        .await
+        .assert_ok()
+        .assert_see_html("/page/about</loc>")
+        .assert_dont_see_html("/page/draft");
     app.get("/announcements/conference")
         .with_session(first_journal)
         .await
@@ -96,19 +101,22 @@ async fn published_articles_and_issues_can_be_found_without_leaking_drafts_or_ot
             values! {
                 journal_id: primary, user_id: author.id, volume_number: 1, issue_number: 1,
                 issue_title: "First issue", slug: "first-issue", description: "Research", status: "published",
+                publication_date: "2026-02-05",
             },
             "id",
         )
         .await?;
     for (journal_id, slug, status) in [
         (primary, "public-paper", "published"),
+        (primary, "early-paper", "published_online_first"),
         (primary, "draft-paper", "submitted"),
         (secondary, "other-paper", "published"),
     ] {
         db::table("manuscripts")
             .insert(values! {
-                journal_id: journal_id, issue_id: issue, user_id: author.id, slug: slug, status: status,
+                journal_id: journal_id, issue_id: (slug != "early-paper").then_some(issue), user_id: author.id, slug: slug, status: status,
                 title: "Marine conservation", authors: "A. Santos", abstract: "An abstract", keywords: "coast",
+                publication_date: "2026-02-05",
             })
             .await?;
     }
@@ -128,8 +136,9 @@ async fn published_articles_and_issues_can_be_found_without_leaking_drafts_or_ot
         .assert_ok()
         .assert_inertia()
         .component("Search")
-        .equals("articles.0.slug", "public-paper")
-        .missing("articles.1");
+        .equals("articles.0.slug", "early-paper")
+        .equals("articles.1.slug", "public-paper")
+        .missing("articles.2");
     app.get("/manuscripts/public-paper")
         .with_session(session.clone())
         .await
@@ -137,6 +146,16 @@ async fn published_articles_and_issues_can_be_found_without_leaking_drafts_or_ot
         .assert_inertia()
         .component("Article")
         .equals("article.abstract", "An abstract");
+    app.get("/manuscripts/public-paper")
+        .await
+        .assert_ok()
+        .assert_head()
+        .title("Marine conservation · primary")
+        .meta("description", "An abstract")
+        .meta("citation_journal_title", "primary")
+        .meta("citation_author", "A. Santos")
+        .meta("citation_publication_date", "2026/02/05")
+        .schema("ScholarlyArticle");
     app.get("/manuscripts/draft-paper")
         .with_session(session.clone())
         .await
@@ -145,6 +164,30 @@ async fn published_articles_and_issues_can_be_found_without_leaking_drafts_or_ot
         .with_session(session)
         .await
         .assert_status(404);
+
+    app.get("/sitemap.xml")
+        .with_session(json!({ "selected_journal_id": secondary }))
+        .await
+        .assert_ok()
+        .assert_header("content-type", "application/xml; charset=utf-8")
+        .assert_see_html("/issues/first-issue</loc>")
+        .assert_see_html("/manuscripts/public-paper</loc>")
+        .assert_see_html("/manuscripts/early-paper</loc>")
+        .assert_see_html("<lastmod>2026-02-05</lastmod>")
+        .assert_dont_see_html("/manuscripts/draft-paper")
+        .assert_dont_see_html("/manuscripts/other-paper");
+    app.get("/sitemap.xml")
+        .header("Host", "secondary.example.test")
+        .await
+        .assert_ok()
+        .assert_see_html("/manuscripts/other-paper</loc>")
+        .assert_dont_see_html("/manuscripts/public-paper");
+    app.get("/robots.txt")
+        .await
+        .assert_ok()
+        .assert_header("content-type", "text/plain; charset=utf-8")
+        .assert_see("Disallow: /\n")
+        .assert_see("/sitemap.xml");
     Ok(())
 }
 

@@ -1,9 +1,11 @@
 use laravel::db::{self, col};
+use laravel::head::{self, Head, OgType, schema::Thing};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::storage::{self, FileResponse};
 use laravel::time::civil::Date;
 use serde::Serialize;
+use serde_json::json;
 
 use super::journals;
 
@@ -89,14 +91,75 @@ pub async fn issue(Params(slug): Params<String>, request: Request) -> laravel::R
 pub async fn article(Params(slug): Params<String>, request: Request) -> laravel::Result<Page> {
     let journal = journals::current(&request).await?.or_abort(404)?;
     let article: Article = articles(journal.id)
-        .filter(col("slug").eq(slug))
+        .filter(col("slug").eq(&slug))
         .first()
         .await?
         .or_abort(404)?;
+    set_article_head(&journal, &article, slug)?;
     Ok(inertia::render(
         "Article",
         props! { journal => journal, article => article },
     ))
+}
+
+fn set_article_head(journal: &journals::Journal, article: &Article, slug: String) -> laravel::Result<()> {
+    let url = laravel::url::route(self::article, &slug)?;
+    let description: String = article
+        .summary
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect();
+    let mut head = Head::new()
+        .exact_title(format!("{} · {}", article.title, journal.name))
+        .canonical_url(&url)
+        .og_type(OgType::Article)
+        .meta("citation_title", &article.title)
+        .meta("citation_journal_title", &journal.name);
+    let mut schema = Thing::new("ScholarlyArticle")
+        .set("headline", &article.title)
+        .set("url", &url)
+        .set("isPartOf", json!({ "@type": "Periodical", "name": journal.name }));
+    if !description.is_empty() {
+        head = head.description(&description);
+        schema = schema.set("description", description);
+    }
+    let author_names =
+        serde_json::from_str::<Vec<String>>(&article.authors).unwrap_or_else(|_| vec![article.authors.clone()]);
+    let author_names: Vec<_> = author_names
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if let [name] = author_names.as_slice() {
+        head = head.meta("citation_author", *name);
+    }
+    if !author_names.is_empty() {
+        let authors: Vec<_> = author_names
+            .iter()
+            .map(|name| json!({ "@type": "Person", "name": name }))
+            .collect();
+        schema = schema.set("author", authors);
+    }
+    if let Some(date) = article.publication_date {
+        let date = date.to_string();
+        head = head.meta("citation_publication_date", date.replace('-', "/"));
+        schema = schema.set("datePublished", date);
+    }
+    if let Some(doi) = article.doi.as_deref().filter(|doi| !doi.is_empty()) {
+        head = head.meta("citation_doi", doi);
+        schema = schema.set("identifier", doi);
+    }
+    if let Some(issn) = journal.issn.as_deref().or(journal.eissn.as_deref()) {
+        head = head.meta("citation_issn", issn);
+    }
+    if article.has_pdf {
+        head = head.meta("citation_pdf_url", laravel::url::route(pdf, slug)?);
+    }
+    head::merge(head.schema(schema));
+    Ok(())
 }
 
 pub async fn pdf(Params(slug): Params<String>, request: Request) -> laravel::Result<FileResponse> {
@@ -161,7 +224,7 @@ async fn render_issue(journal: journals::Journal, issue: Option<Issue>) -> larav
     ))
 }
 
-fn issues(journal_id: i64) -> db::Builder {
+pub(super) fn issues(journal_id: i64) -> db::Builder {
     db::table("issues")
         .filter(col("journal_id").eq(journal_id) & col("status").eq("published"))
         .select([
@@ -176,7 +239,7 @@ fn issues(journal_id: i64) -> db::Builder {
         ])
 }
 
-fn articles(journal_id: i64) -> db::Builder {
+pub(super) fn articles(journal_id: i64) -> db::Builder {
     db::table("manuscripts")
         .filter(col("journal_id").eq(journal_id) & col("status").is_in(["published", "published_online_first"]))
         .select([

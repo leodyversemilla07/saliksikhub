@@ -7,12 +7,12 @@ use serde_json::{Value, json};
 #[derive(db::FromRow, Serialize)]
 pub struct Journal {
     pub id: i64,
-    name: String,
+    pub(super) name: String,
     slug: String,
     abbreviation: Option<String>,
     description: Option<String>,
-    issn: Option<String>,
-    eissn: Option<String>,
+    pub(super) issn: Option<String>,
+    pub(super) eissn: Option<String>,
     institution: String,
     is_active: bool,
 }
@@ -55,24 +55,9 @@ fn active_journals() -> db::Builder {
 
 pub async fn current(request: &Request) -> laravel::Result<Option<Journal>> {
     let host = request.host();
-    let institution_match = active_journals()
-        .filter(col("i.domain").eq(host.as_str()))
-        .order_by("j.id")
-        .first()
-        .await?;
-    if institution_match.is_some() {
-        return Ok(institution_match);
-    }
-
-    if let Some((subdomain, _)) = host.split_once('.') {
-        let subdomain_match = active_journals()
-            .filter(col("j.slug").eq(subdomain))
-            .order_by("j.id")
-            .first()
-            .await?;
-        if subdomain_match.is_some() {
-            return Ok(subdomain_match);
-        }
+    let hosted = for_host(host.as_str()).await?;
+    if hosted.is_some() {
+        return Ok(hosted);
     }
 
     if let Some(id) = request.session()?.get::<i64>("selected_journal_id") {
@@ -82,6 +67,30 @@ pub async fn current(request: &Request) -> laravel::Result<Option<Journal>> {
         }
     }
 
+    default_journal().await
+}
+
+pub(super) async fn for_host(host: &str) -> laravel::Result<Option<Journal>> {
+    let institution_match = active_journals()
+        .filter(col("i.domain").eq(host))
+        .order_by("j.id")
+        .first()
+        .await?;
+    if institution_match.is_some() {
+        return Ok(institution_match);
+    }
+
+    if let Some((subdomain, _)) = host.split_once('.') {
+        return Ok(active_journals()
+            .filter(col("j.slug").eq(subdomain))
+            .order_by("j.id")
+            .first()
+            .await?);
+    }
+    Ok(None)
+}
+
+pub(super) async fn default_journal() -> laravel::Result<Option<Journal>> {
     Ok(active_journals().order_by("j.id").first().await?)
 }
 
@@ -172,7 +181,7 @@ pub async fn presentation(request: &Request) -> laravel::Result<Option<Value>> {
     ))
 }
 
-fn published_pages(journal_id: i64) -> db::Builder {
+pub(super) fn published_pages(journal_id: i64) -> db::Builder {
     db::table("journal_pages")
         .filter(col("journal_id").eq(journal_id) & col("is_published").eq(true))
         .select(["id", "title", "slug", "meta_description"])

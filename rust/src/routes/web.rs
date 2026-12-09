@@ -5,11 +5,13 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, cms_admin, decisions, editorial,
     install, issues, journals, member_admin, menus, notifications, passwords, production, profile, publications,
-    registration, reviews, session, submissions, themes, verification,
+    registration, reviews, search_index, session, submissions, themes, verification,
 };
 
 pub fn routes(route: &mut Router) {
     route.get("/", journals::home);
+    route.get("/robots.txt", search_index::robots);
+    route.get("/sitemap.xml", search_index::sitemap);
     route.get("/install", install::show);
     route.post("/install", install::store);
     route.middleware(RedirectIfAuthenticated).group(|route| {

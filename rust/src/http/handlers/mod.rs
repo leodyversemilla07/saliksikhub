@@ -18,6 +18,7 @@ pub mod profile;
 pub mod publications;
 pub mod registration;
 pub mod reviews;
+pub mod search_index;
 pub mod session;
 pub mod submissions;
 pub mod themes;

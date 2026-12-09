@@ -35,10 +35,12 @@ It runs with its own database so it can be tested alongside the PHP application.
 The current Rust build includes first-run setup, account registration and email
 verification, the public journal catalog, and the manuscript workflow from
 submission through peer review, revisions, editorial decisions, proof approval,
-and publication. Signed-in users can manage their profiles, passwords, and
-workflow notifications. The administration screens cover institutions, journals,
-issues, announcements, CMS pages and sections, navigation menus, journal themes and
-branding, and member roles. PHP feature parity and the transfer of existing
+and publication. Published articles include structured metadata, and
+`/sitemap.xml` lists public pages for each journal's host. Signed-in users can
+manage their profiles, passwords, and workflow notifications. The administration
+screens cover institutions, journals, issues, announcements, CMS pages and
+sections, navigation menus, journal themes and branding, and member roles. PHP
+feature parity and the transfer of existing
 databases and uploaded files are still in progress.
 
 Use Rust 1.99 and a Node.js version supported by `rust/package.json`:
