@@ -3,8 +3,9 @@ use laravel::http::middleware::{LimitUploads, PreventRequestForgery, Throttle};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    administration, announcement_admin, announcements, cms_admin, decisions, editorial, install, issues, journals,
-    member_admin, passwords, production, publications, registration, reviews, session, submissions, verification,
+    administration, announcement_admin, announcements, branding, catalog_admin, cms_admin, decisions, editorial,
+    install, issues, journals, member_admin, menus, passwords, production, publications, registration, reviews,
+    session, submissions, themes, verification,
 };
 
 pub fn routes(route: &mut Router) {
@@ -39,6 +40,24 @@ pub fn routes(route: &mut Router) {
         route.middleware(RequireVerifiedEmail).group(|route| {
             route.get("/dashboard", session::dashboard);
             route.get("/admin", administration::index);
+            route.get("/admin/institutions", catalog_admin::institutions);
+            route.get("/admin/institutions/create", catalog_admin::new_institution);
+            route.post("/admin/institutions", catalog_admin::store_institution);
+            route.get("/admin/institutions/{id}", catalog_admin::institution);
+            route.get("/admin/institutions/{id}/edit", catalog_admin::institution);
+            route.put("/admin/institutions/{id}", catalog_admin::update_institution);
+            route.delete("/admin/institutions/{id}", catalog_admin::destroy_institution);
+            route.post("/admin/institutions/{id}/logo", branding::upload_institution);
+            route.get("/admin/journals", catalog_admin::journals);
+            route.get("/admin/journals/create", catalog_admin::new_journal);
+            route.post("/admin/journals", catalog_admin::store_journal);
+            route.get("/admin/journals/{id}", catalog_admin::journal);
+            route.get("/admin/journals/{id}/edit", catalog_admin::journal);
+            route.put("/admin/journals/{id}", catalog_admin::update_journal);
+            route.delete("/admin/journals/{id}", catalog_admin::destroy_journal);
+            route.post("/admin/journals/{id}/toggle-status", catalog_admin::toggle_journal);
+            route.post("/admin/journals/{id}/logo", branding::upload_journal);
+            route.post("/admin/journals/{id}/cover", branding::upload_cover);
             route.post("/admin/journals/{id}/select", administration::select);
             route.get("/admin/journals/{journal}/cms/pages", cms_admin::index);
             route.get("/admin/journals/{journal}/cms/pages/create", cms_admin::create);
@@ -58,6 +77,16 @@ pub fn routes(route: &mut Router) {
                 "/admin/journals/{journal}/cms/pages/{page}/sections/{section}",
                 cms_admin::destroy_section,
             );
+            route.get("/admin/journals/{journal}/cms/menus", menus::index);
+            route.post("/admin/journals/{journal}/cms/menus", menus::store);
+            route.put("/admin/journals/{journal}/cms/menus/{item}", menus::update);
+            route.delete("/admin/journals/{journal}/cms/menus/{item}", menus::destroy);
+            route.post("/admin/journals/{journal}/cms/menus/reorder", menus::reorder);
+            route.get("/admin/journals/{journal}/cms/theme", themes::edit);
+            route.put("/admin/journals/{journal}/cms/theme", themes::update);
+            route.post("/admin/journals/{journal}/cms/theme/favicon", themes::upload_favicon);
+            route.post("/admin/journals/{journal}/cms/theme/reset", themes::reset);
+            route.get("/admin/journals/{journal}/cms/theme/preview.css", themes::preview);
             route.get("/admin/journal-users", member_admin::index);
             route.post("/admin/journal-users", member_admin::store);
             route.put("/admin/journal-users/{id}", member_admin::update);
@@ -120,8 +149,23 @@ pub fn routes(route: &mut Router) {
         });
     });
     route.get("/page/{slug}", journals::show);
+    route.get("/about/journal", async |request: Request| {
+        journals::named_page(request, "about", "About the journal").await
+    });
+    route.get("/editorial-board", async |request: Request| {
+        journals::named_page(request, "editorial_board", "Editorial board").await
+    });
+    route.get("/submissions", async |request: Request| {
+        journals::named_page(request, "submission_guidelines", "Submission guidelines").await
+    });
+    route.get("/contact", async |request: Request| {
+        journals::named_page(request, "contact", "Contact").await
+    });
     route.get("/api/journals", journals::index);
+    route.get("/api/menu", menus::public_index);
     route.post("/journals/{journal}/switch", journals::switch);
+    route.get("/journals/{journal}/favicon", themes::favicon);
+    route.get("/journals/{journal}/assets/{kind}", branding::public_asset);
     route.get("/announcements", announcements::index);
     route.get("/announcements/{slug}", announcements::show);
     route.get("/archives", publications::archives);

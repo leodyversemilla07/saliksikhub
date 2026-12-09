@@ -1,8 +1,9 @@
-import { Head, Link, router } from '@inertiajs/react';
+import { Head, Link, router, usePage } from '@inertiajs/react';
 import { BookOpen, Search } from 'lucide-react';
 import type { FormEvent, ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Menu, ThemeAssets, themeStyle, type JournalAppearance } from './JournalAppearance';
 
 export interface Journal {
     id: number;
@@ -12,6 +13,7 @@ export interface Journal {
     issn: string | null;
     eissn: string | null;
     institution: string;
+    is_active: boolean;
 }
 
 export default function JournalLayout({
@@ -23,7 +25,15 @@ export default function JournalLayout({
     title: string;
     children: ReactNode;
 }) {
+    const { journalAppearance } = usePage<{ journalAppearance?: JournalAppearance | null }>().props;
+    const appearance = journalAppearance?.journalId === journal?.id ? journalAppearance : null;
+    const theme = appearance?.theme;
     const name = journal?.name ?? 'SaliksikHub';
+    const width = '[max-width:var(--journal-width,72rem)]';
+    const centered = theme?.layout.header_style === 'centered';
+    const minimal = theme?.layout.header_style === 'minimal';
+    const institutionLogo = theme?.branding.show_institution_logo ? appearance?.media.institutionLogo : null;
+    const journalLogo = appearance?.media.journalLogo;
 
     function search(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -34,24 +44,47 @@ export default function JournalLayout({
     return (
         <>
             <Head title={title === name ? name : `${title} · ${name}`} />
-            <div className="flex min-h-screen flex-col bg-background text-foreground">
+            <ThemeAssets theme={theme} />
+            <div className="flex min-h-screen flex-col bg-background text-foreground" style={themeStyle(theme)}>
                 <header className="border-b">
-                    <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-5 px-6 py-5">
-                        <Link href="/" className="inline-flex items-center gap-2 font-semibold">
-                            <BookOpen aria-hidden className="size-5" />
-                            {name}
+                    <div className={`mx-auto flex flex-wrap items-center justify-between gap-5 px-6 py-5 ${width}`}>
+                        <Link
+                            aria-label={name}
+                            href="/"
+                            className={`inline-flex items-center gap-2 font-semibold ${centered ? 'w-full justify-center' : ''}`}
+                        >
+                            {!minimal && institutionLogo && (
+                                <img
+                                    src={institutionLogo}
+                                    className="h-10 w-auto max-w-24 object-contain"
+                                    alt={journal?.institution ?? ''}
+                                />
+                            )}
+                            {!minimal && journalLogo && (
+                                <img src={journalLogo} className="h-10 w-auto max-w-24 object-contain" alt="" />
+                            )}
+                            {(minimal
+                                ? theme?.branding.show_journal_name === false
+                                : !journalLogo && !institutionLogo) && <BookOpen aria-hidden className="size-5" />}
+                            {theme?.branding.show_journal_name !== false && name}
                         </Link>
                         {journal && (
                             <nav aria-label="Journal" className="flex flex-wrap gap-5 text-sm">
-                                <Link href="/current" className="hover:underline">
-                                    Current issue
-                                </Link>
-                                <Link href="/archives" className="hover:underline">
-                                    Archives
-                                </Link>
-                                <Link href="/announcements" className="hover:underline">
-                                    Announcements
-                                </Link>
+                                {appearance?.navigation.header.length ? (
+                                    <Menu items={appearance.navigation.header} />
+                                ) : (
+                                    <>
+                                        <Link href="/current" className="hover:underline">
+                                            Current issue
+                                        </Link>
+                                        <Link href="/archives" className="hover:underline">
+                                            Archives
+                                        </Link>
+                                        <Link href="/announcements" className="hover:underline">
+                                            Announcements
+                                        </Link>
+                                    </>
+                                )}
                                 <Link href="/login" className="hover:underline">
                                     Sign in
                                 </Link>
@@ -73,12 +106,26 @@ export default function JournalLayout({
                         )}
                     </div>
                 </header>
-                <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-12">{children}</main>
+                <main className={`mx-auto w-full flex-1 px-6 py-12 ${width}`}>{children}</main>
                 <footer className="border-t">
-                    <div className="mx-auto max-w-6xl px-6 py-6 text-sm text-muted-foreground">
-                        {journal?.institution ?? 'SaliksikHub'}
-                        {journal?.issn && <span className="ml-4">ISSN {journal.issn}</span>}
-                        {journal?.eissn && <span className="ml-4">eISSN {journal.eissn}</span>}
+                    <div
+                        className={`mx-auto grid gap-4 px-6 py-6 text-sm text-muted-foreground ${width} ${theme?.layout.footer_style === 'minimal' ? 'sm:flex sm:items-center sm:justify-between' : ''}`}
+                    >
+                        <div>
+                            {journal?.institution ?? 'SaliksikHub'}
+                            {journal?.issn && <span className="ml-4">ISSN {journal.issn}</span>}
+                            {journal?.eissn && <span className="ml-4">eISSN {journal.eissn}</span>}
+                            {theme?.layout.footer_style === 'expanded' && (
+                                <Link href="/contact" className="ml-4 underline">
+                                    Contact
+                                </Link>
+                            )}
+                        </div>
+                        {!!appearance?.navigation.footer.length && (
+                            <nav aria-label="Footer" className="flex flex-wrap gap-5">
+                                <Menu items={appearance.navigation.footer} />
+                            </nav>
+                        )}
                     </div>
                 </footer>
             </div>

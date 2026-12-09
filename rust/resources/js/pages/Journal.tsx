@@ -1,6 +1,7 @@
-import { Link, router } from '@inertiajs/react';
+import { Link, router, usePage } from '@inertiajs/react';
 import RichText from '@/components/RichText';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import type { JournalAppearance } from '@/layouts/JournalAppearance';
 import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
 
 type JournalPage = { id: number; title: string; slug: string; meta_description: string | null };
@@ -24,10 +25,16 @@ export default function JournalPageView({
     pages: JournalPage[];
     sections: Section[];
 }) {
+    const inertia = usePage<{ journalAppearance?: JournalAppearance | null }>();
+    const cover =
+        inertia.url.split('?')[0] === '/' && inertia.props.journalAppearance?.journalId === journal?.id
+            ? inertia.props.journalAppearance?.media.cover
+            : null;
     const title = page?.title ?? journal?.name ?? 'SaliksikHub';
 
     return (
         <JournalLayout journal={journal} title={title}>
+            {cover && <img src={cover} alt="" className="mb-8 max-h-72 w-full rounded-xl object-cover" />}
             <div className="max-w-3xl">
                 {journal && <p className="mb-3 text-sm text-muted-foreground">{journal.institution}</p>}
                 <h1 className="font-serif text-5xl tracking-tight md:text-6xl">{title}</h1>

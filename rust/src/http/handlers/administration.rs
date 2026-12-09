@@ -42,7 +42,7 @@ pub async fn index(user: Authenticated<User>, request: Request) -> laravel::Resu
         .and_then(|id| journals.iter().find(|journal| journal.id == id));
     Ok(inertia::render(
         "Administration",
-        props! { journals => &journals, journal => current },
+        props! { journals => &journals, journal => current, isSuperAdmin => user.role == "super_admin" },
     ))
 }
 

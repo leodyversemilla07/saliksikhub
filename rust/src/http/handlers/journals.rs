@@ -14,6 +14,7 @@ pub struct Journal {
     issn: Option<String>,
     eissn: Option<String>,
     institution: String,
+    is_active: bool,
 }
 
 #[derive(db::FromRow, Serialize)]
@@ -43,6 +44,7 @@ pub(super) fn catalog() -> db::Builder {
             "j.description",
             "j.issn",
             "j.eissn",
+            "j.is_active",
         ])
         .add_select([col("i.name").alias("institution")])
 }
@@ -122,6 +124,52 @@ pub async fn show(Params(slug): Params<String>, request: Request) -> laravel::Re
         .await?
         .or_abort(404)?;
     render_page(Some(journal), Some(page)).await
+}
+
+pub async fn named_page(request: Request, kind: &str, title: &str) -> laravel::Result<Page> {
+    let journal = current(&request).await?.or_abort(404)?;
+    let page = published_pages(journal.id)
+        .filter(col("type").eq(kind))
+        .order_by("id")
+        .first()
+        .await?
+        .unwrap_or_else(|| JournalPage {
+            id: 0,
+            title: title.to_owned(),
+            slug: kind.to_owned(),
+            meta_description: None,
+        });
+    render_page(Some(journal), Some(page)).await
+}
+
+pub async fn presentation(request: &Request) -> laravel::Result<Option<Value>> {
+    let path = request.path();
+    if !matches!(
+        path,
+        "/" | "/current"
+            | "/archives"
+            | "/announcements"
+            | "/search"
+            | "/submissions"
+            | "/editorial-board"
+            | "/about/journal"
+            | "/contact"
+    ) && !["/page/", "/issues/", "/announcements/", "/manuscripts/"]
+        .into_iter()
+        .any(|prefix| path.starts_with(prefix))
+    {
+        return Ok(None);
+    }
+
+    let Some(journal) = current(request).await? else {
+        return Ok(None);
+    };
+    let navigation = super::menus::navigation(journal.id).await?;
+    let theme = super::themes::presentation(journal.id).await?;
+    let media = super::branding::presentation(journal.id).await?;
+    Ok(Some(
+        json!({ "journalId": journal.id, "navigation": navigation, "theme": theme, "media": media }),
+    ))
 }
 
 fn published_pages(journal_id: i64) -> db::Builder {

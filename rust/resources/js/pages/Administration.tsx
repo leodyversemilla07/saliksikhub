@@ -3,13 +3,33 @@ import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
 
-export default function Administration({ journals, journal }: { journals: Journal[]; journal: Journal | null }) {
+export default function Administration({
+    journals,
+    journal,
+    isSuperAdmin,
+}: {
+    journals: Journal[];
+    journal: Journal | null;
+    isSuperAdmin: boolean;
+}) {
     return (
         <JournalLayout journal={journal} title="Journal administration">
             <Link href="/dashboard" className="text-sm underline">
                 Dashboard
             </Link>
-            <h1 className="mb-8 mt-4 font-serif text-5xl">Journal administration</h1>
+            <div className="mb-8 mt-4 flex flex-wrap items-center justify-between gap-4">
+                <h1 className="font-serif text-5xl">Journal administration</h1>
+                <nav className="flex flex-wrap gap-4 text-sm">
+                    {isSuperAdmin && (
+                        <Link href="/admin/institutions" className="underline">
+                            Institutions
+                        </Link>
+                    )}
+                    <Link href="/admin/journals" className="underline">
+                        Journals
+                    </Link>
+                </nav>
+            </div>
             {!journals.length && <p className="text-muted-foreground">No journals are available to manage.</p>}
             <div className="grid gap-4 sm:grid-cols-2">
                 {journals.map((item) => (
@@ -24,6 +44,18 @@ export default function Administration({ journals, journal }: { journals: Journa
                                 href={`/admin/journals/${item.id}/cms/pages`}
                             >
                                 CMS pages
+                            </Link>
+                            <Link
+                                className={buttonVariants({ variant: 'outline' })}
+                                href={`/admin/journals/${item.id}/cms/menus`}
+                            >
+                                Navigation menus
+                            </Link>
+                            <Link
+                                className={buttonVariants({ variant: 'outline' })}
+                                href={`/admin/journals/${item.id}/cms/theme`}
+                            >
+                                Theme
                             </Link>
                             {journal?.id === item.id ? (
                                 <>

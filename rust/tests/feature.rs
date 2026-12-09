@@ -1003,3 +1003,375 @@ async fn cms_editor(journal: i64) -> laravel::Result<User> {
         .await?;
     Ok(user)
 }
+
+#[laravel::test]
+async fn public_navigation_is_ordered_and_omits_hidden_links(app: Application) -> laravel::Result<()> {
+    let journal = journal("primary").await?;
+    let editor = cms_editor(journal).await?;
+    let public_page = db::table("journal_pages")
+        .insert_get_id(
+            values! {
+                journal_id: journal, title: "About the journal", slug: "about", is_published: true,
+            },
+            "id",
+        )
+        .await?;
+    let draft_page = db::table("journal_pages")
+        .insert_get_id(
+            values! {
+                journal_id: journal, title: "Private editorial work", slug: "private", is_published: false,
+            },
+            "id",
+        )
+        .await?;
+    let base = format!("/admin/journals/{journal}/cms/menus");
+    app.post(&base)
+        .acting_as(&editor)
+        .json(json!({
+            "label": "About", "journal_page_id": public_page, "location": "both", "position": 2,
+        }))
+        .await
+        .assert_redirect_to(&base);
+    let parent: i64 = db::table("journal_menus")
+        .filter(db::col("label").eq("About"))
+        .value("id")
+        .await?
+        .unwrap();
+    app.post(&base)
+        .acting_as(&editor)
+        .json(json!({
+            "label": "Archives", "url": "/archives", "location": "header", "position": 0,
+        }))
+        .await
+        .assert_redirect_to(&base);
+    app.post(&base)
+        .acting_as(&editor)
+        .json(json!({
+            "label": "Contact", "url": "/contact", "location": "header", "parent_id": parent,
+        }))
+        .await
+        .assert_redirect_to(&base);
+    app.post(&base)
+        .acting_as(&editor)
+        .json(json!({
+            "label": "A draft", "journal_page_id": draft_page, "location": "header",
+        }))
+        .await
+        .assert_redirect_to(&base);
+    app.post(&base)
+        .acting_as(&editor)
+        .json(json!({
+            "label": "A hidden link", "url": "/search", "location": "footer", "is_active": false,
+        }))
+        .await
+        .assert_redirect_to(&base);
+
+    app.get("/")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("journalAppearance.navigation.header.0.label", "Archives")
+        .equals("journalAppearance.navigation.header.1.url", "/page/about")
+        .equals("journalAppearance.navigation.header.1.children.0.url", "/contact")
+        .missing("journalAppearance.navigation.header.2")
+        .equals("journalAppearance.navigation.footer.0.label", "About")
+        .missing("journalAppearance.navigation.footer.1");
+
+    let child: i64 = db::table("journal_menus")
+        .filter(db::col("label").eq("Contact"))
+        .value("id")
+        .await?
+        .unwrap();
+    app.post(format!("{base}/reorder"))
+        .acting_as(&editor)
+        .json(json!({
+            "items": [{"id": parent, "parent_id": child, "order": 0}]
+        }))
+        .await
+        .assert_status(422);
+    app.post(format!("{base}/reorder"))
+        .acting_as(&editor)
+        .json(json!({
+            "items": [{"id": child, "parent_id": null, "order": 0}, {"id": parent, "parent_id": child, "order": 0}]
+        }))
+        .await
+        .assert_redirect_to(&base);
+    app.assert_database_has("journal_menus", json!({ "id": parent, "parent_id": child }))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn menu_admin_rejects_cross_journal_references_and_unsafe_destinations(app: Application) -> laravel::Result<()> {
+    let primary = journal("primary").await?;
+    let secondary = journal("secondary").await?;
+    let editor = cms_editor(primary).await?;
+    let foreign_page = db::table("journal_pages")
+        .insert_get_id(
+            values! {
+                journal_id: secondary, title: "Other page", slug: "other",
+            },
+            "id",
+        )
+        .await?;
+    let foreign_parent = db::table("journal_menus")
+        .insert_get_id(
+            values! {
+                journal_id: secondary, label: "Other item", url: "/archives",
+            },
+            "id",
+        )
+        .await?;
+    let base = format!("/admin/journals/{primary}/cms/menus");
+    app.post(&base)
+        .acting_as(&editor)
+        .json(json!({
+            "label": "Rejected", "journal_page_id": foreign_page, "location": "header",
+        }))
+        .await
+        .assert_status(422);
+    app.post(&base)
+        .acting_as(&editor)
+        .json(json!({
+            "label": "Rejected", "url": "/archives", "parent_id": foreign_parent, "location": "header",
+        }))
+        .await
+        .assert_status(422);
+    for url in ["javascript:alert(1)", "//example.test", "/\\example.test"] {
+        app.post(&base)
+            .acting_as(&editor)
+            .json(json!({
+                "label": "Rejected", "url": url, "location": "header",
+            }))
+            .await
+            .assert_status(422);
+    }
+    app.delete(format!("{base}/{foreign_parent}"))
+        .acting_as(&editor)
+        .await
+        .assert_status(404);
+    app.assert_database_count("journal_menus", 1).await;
+
+    // Legacy data can contain a page reference from another journal.
+    db::table("journal_menus")
+        .insert(values! {
+            journal_id: primary, label: "Wrong journal page", journal_page_id: foreign_page,
+        })
+        .await?;
+    app.get("/api/menu")
+        .with_session(json!({ "selected_journal_id": primary }))
+        .await
+        .assert_ok()
+        .assert_json(json!({ "menu": [] }));
+    Ok(())
+}
+
+#[laravel::test]
+async fn theme_settings_are_scoped_validated_merged_and_reset(app: Application) -> laravel::Result<()> {
+    let primary = journal("primary").await?;
+    let secondary = journal("secondary").await?;
+    let editor = cms_editor(primary).await?;
+    let base = format!("/admin/journals/{primary}/cms/theme");
+    let other = format!("/admin/journals/{secondary}/cms/theme");
+    app.put(&other)
+        .acting_as(&editor)
+        .json(json!({ "colors": {"primary": "#766622"} }))
+        .await
+        .assert_status(404);
+    app.put(&base)
+        .acting_as(&editor)
+        .json(json!({ "colors": {"primary": "red; }"} }))
+        .await
+        .assert_status(422);
+    app.put(&base)
+        .acting_as(&editor)
+        .json(json!({ "layout": {"max_width": "100px;"} }))
+        .await
+        .assert_status(422);
+    app.put(&base)
+        .acting_as(&editor)
+        .json(json!({
+            "colors": {"primary": "#135724"},
+            "typography": {"heading_font": "Georgia"},
+            "layout": {"header_style": "centered", "max_width": "960px"},
+            "branding": {"show_journal_name": false}
+        }))
+        .await
+        .assert_redirect_to(&base);
+    app.put(&base)
+        .acting_as(&editor)
+        .json(json!({ "colors": {"secondary": "#336699"} }))
+        .await
+        .assert_redirect_to(&base);
+
+    app.get("/")
+        .with_session(json!({ "selected_journal_id": primary }))
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("journalAppearance.theme.colors.primary", "#135724")
+        .equals("journalAppearance.theme.colors.secondary", "#336699")
+        .equals("journalAppearance.theme.typography.heading_font", "Georgia")
+        .equals("journalAppearance.theme.branding.show_journal_name", false);
+    app.get("/")
+        .with_session(json!({ "selected_journal_id": secondary }))
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("journalAppearance.theme.colors.primary", "#2563eb");
+    app.get(format!("{base}/preview.css"))
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "text/css; charset=utf-8")
+        .assert_see("--primary: #135724");
+    app.post(format!("{base}/reset"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&base);
+    app.get("/")
+        .with_session(json!({ "selected_journal_id": primary }))
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("journalAppearance.theme.colors.primary", "#2563eb");
+    Ok(())
+}
+
+#[laravel::test]
+async fn institutions_and_journals_can_be_configured_without_cross_journal_writes(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::model::create;
+
+    let admin = create!(User {
+        name: "Platform Administrator",
+        email: "platform@example.test",
+        password: "administrator-test-password",
+        role: "super_admin",
+        email_verified_at: laravel::now(),
+    })
+    .await?;
+    app.get("/admin/institutions/create")
+        .acting_as(&admin)
+        .await
+        .assert_ok();
+    app.post("/admin/institutions")
+        .acting_as(&admin)
+        .form([
+            ("name", "Research University"),
+            ("domain", "Research.example.test"),
+            ("website", "https://research.example.test"),
+            ("is_active", "1"),
+        ])
+        .await
+        .assert_redirect();
+    let institution: i64 = db::table("institutions")
+        .filter(db::col("domain").eq("research.example.test"))
+        .value("id")
+        .await?
+        .unwrap();
+    app.get("/admin/journals/create")
+        .acting_as(&admin)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("institutions.0.name", "Research University");
+    app.post("/admin/journals")
+        .acting_as(&admin)
+        .json(json!({
+            "name": "Oceanographic Studies", "institution_id": institution, "issn": "1234-5678", "is_active": true,
+        }))
+        .await
+        .assert_redirect();
+    let journal: i64 = db::table("journals")
+        .filter(db::col("institution_id").eq(institution))
+        .value("id")
+        .await?
+        .unwrap();
+
+    let managing_editor = cms_editor(journal).await?;
+    let unrelated = User::factory().create().await?;
+    let update = json!({ "name": "Coastal Research", "issn": "1234-5678", "is_active": true });
+    app.put(format!("/admin/journals/{journal}"))
+        .acting_as(&unrelated)
+        .json(update.clone())
+        .await
+        .assert_status(404);
+    app.put(format!("/admin/journals/{journal}"))
+        .acting_as(&managing_editor)
+        .json(update)
+        .await
+        .assert_redirect();
+    app.get("/api/journals")
+        .await
+        .assert_ok()
+        .assert_json(json!({ "journals": [{ "name": "Coastal Research", "slug": "oceanographic-studies" }] }));
+    app.delete(format!("/admin/institutions/{institution}"))
+        .acting_as(&admin)
+        .await
+        .assert_status(409);
+
+    app.post(format!("/admin/journals/{journal}/toggle-status"))
+        .acting_as(&managing_editor)
+        .await
+        .assert_redirect();
+    app.get("/api/journals")
+        .await
+        .assert_ok()
+        .assert_json(json!({ "journals": [] }));
+    Ok(())
+}
+
+#[laravel::test]
+async fn journal_images_and_favicon_are_served_for_active_journals(app: Application) -> laravel::Result<()> {
+    use laravel::http::client::Attachment;
+    use laravel::storage;
+
+    let _disk = storage::fake("public")?;
+    let journal = journal("primary").await?;
+    let editor = cms_editor(journal).await?;
+    let outsider = User::factory().create().await?;
+    let admin = format!("/admin/journals/{journal}");
+    let public = format!("/journals/{journal}");
+    app.post(format!("{admin}/logo"))
+        .acting_as(&outsider)
+        .attach("image", Attachment::fake_image("logo.png", 40, 30))
+        .await
+        .assert_status(404);
+    app.post(format!("{admin}/logo"))
+        .acting_as(&editor)
+        .attach("image", Attachment::fake_image("logo.png", 40, 30))
+        .await
+        .assert_redirect();
+    app.post(format!("{admin}/cover"))
+        .acting_as(&editor)
+        .attach("image", Attachment::fake_image("cover.png", 100, 50))
+        .await
+        .assert_redirect();
+    app.post(format!("{admin}/cms/theme/favicon"))
+        .acting_as(&editor)
+        .attach("favicon", Attachment::fake_image("icon.png", 24, 24))
+        .await
+        .assert_redirect();
+    app.get(format!("{public}/assets/journal-logo"))
+        .await
+        .assert_ok()
+        .assert_header("content-type", "image/png");
+    app.get(format!("{public}/assets/cover"))
+        .await
+        .assert_ok()
+        .assert_header("content-type", "image/png");
+    app.get(format!("{public}/favicon"))
+        .await
+        .assert_ok()
+        .assert_header("content-type", "image/png");
+
+    app.post(format!("{admin}/toggle-status"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect();
+    app.get(format!("{public}/favicon")).await.assert_status(404);
+    app.get(format!("{public}/assets/cover")).await.assert_status(404);
+    Ok(())
+}
