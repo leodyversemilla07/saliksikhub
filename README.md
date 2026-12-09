@@ -32,6 +32,12 @@ The migration branch keeps the Rust application under `rust/`, based on shadcn's
 [`rust-react` starter](https://github.com/shadcn/laravel-starter-kits/tree/main/rust-react).
 It runs with its own database so it can be tested alongside the PHP application.
 
+The Rust app uses Laravel for Rust 0.2.0 as locked in `rust/Cargo.lock`. Use the
+bundled documentation for routing, policies, validation, Inertia, storage,
+database migrations, and tests. From `rust/`, run
+`sh .agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh` to locate it.
+[Laravel for Rust 0.2.0 documentation](https://docs.rs/crate/laravel-rust/0.2.0/source/docs/)
+
 The current Rust build includes first-run setup, account registration and email
 verification, the public journal catalog, and the manuscript workflow from
 submission through peer review, revisions, editorial decisions, proof approval,
@@ -39,9 +45,10 @@ and publication. Published articles include structured metadata, and
 `/sitemap.xml` lists public pages for each journal's host. Signed-in users can
 manage their profiles, passwords, and workflow notifications. The administration
 screens cover institutions, journals, issues, announcements, CMS pages and
-sections, navigation menus, journal themes and branding, and member roles. PHP
-feature parity and the transfer of existing
-databases and uploaded files are still in progress.
+sections, navigation menus, journal themes and branding, and member roles.
+Two-factor authentication, publication versions and galleys, DOI registration,
+indexing exports, usage reports, payments, subscriptions, and the production
+database and upload transfer are still pending.
 
 Use Rust 1.99 and a Node.js version supported by `rust/package.json`:
 
@@ -60,7 +67,9 @@ cargo run -- serve --host 127.0.0.1 --port 3000
 Open `http://127.0.0.1:3000/install` for first-run setup. The example configuration
 uses SQLite and logs outgoing mail. While using the default database queue, run
 `cargo run -- queue:work` in a second terminal to process verification and reset
-emails. Run `cargo test` and `npm run types:check` to verify changes.
+emails. Check changes with `cargo fmt --check`,
+`cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`,
+`npm run types:check`, `npm run check`, and `npm run build`.
 
 ### Rehearse a legacy data transfer
 

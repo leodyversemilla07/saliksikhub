@@ -5,7 +5,7 @@ use laravel::str::Str;
 use serde::Serialize;
 
 use super::{administration, branding};
-use crate::models::User;
+use crate::models::{User, UserPolicy};
 
 #[derive(db::FromRow, Serialize)]
 struct Institution {
@@ -49,7 +49,7 @@ pub struct Filters {
 }
 
 #[laravel::input]
-#[validate(authenticated)]
+#[validate(authorize(UserPolicy::manage_platform_catalog))]
 pub struct InstitutionFields {
     #[validate(required, max_length(255))]
     name: String,
@@ -89,7 +89,7 @@ pub struct JournalFields {
 }
 
 pub async fn institutions(user: Authenticated<User>, Query(filters): Query<Filters>) -> laravel::Result<Page> {
-    super_admin(&user)?;
+    user.authorize(UserPolicy::manage_platform_catalog, ()).await?;
     let page = filters.page.unwrap_or(1).clamp(1, 1_000_000);
     let query = institution_details();
     let total = query.count().await?;
@@ -103,7 +103,7 @@ pub async fn institutions(user: Authenticated<User>, Query(filters): Query<Filte
 }
 
 pub async fn new_institution(user: Authenticated<User>) -> laravel::Result<Page> {
-    super_admin(&user)?;
+    user.authorize(UserPolicy::manage_platform_catalog, ()).await?;
     Ok(inertia::render(
         "AdminInstitution",
         props! { institution => None::<Institution> },
@@ -111,7 +111,7 @@ pub async fn new_institution(user: Authenticated<User>) -> laravel::Result<Page>
 }
 
 pub async fn institution(user: Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<Page> {
-    super_admin(&user)?;
+    user.authorize(UserPolicy::manage_platform_catalog, ()).await?;
     let institution: Institution = institution_details()
         .filter(col("id").eq(id))
         .first()
@@ -123,11 +123,7 @@ pub async fn institution(user: Authenticated<User>, Params(id): Params<i64>) -> 
     ))
 }
 
-pub async fn store_institution(
-    user: Authenticated<User>,
-    Valid(form): Valid<InstitutionFields>,
-) -> laravel::Result<Redirect> {
-    super_admin(&user)?;
+pub async fn store_institution(Valid(form): Valid<InstitutionFields>) -> laravel::Result<Redirect> {
     validate_domain(form.domain.as_deref(), None).await?;
     let slug = unique_slug(db::table("institutions"), &form.name).await?;
     let now = laravel::now().timestamp();
@@ -140,11 +136,9 @@ pub async fn store_institution(
 }
 
 pub async fn update_institution(
-    user: Authenticated<User>,
     Params(id): Params<i64>,
     Valid(form): Valid<InstitutionFields>,
 ) -> laravel::Result<Redirect> {
-    super_admin(&user)?;
     validate_domain(form.domain.as_deref(), Some(id)).await?;
     let query = institution_details().filter(col("id").eq(id));
     let existing: Institution = query.first().await?.or_abort(404)?;
@@ -160,7 +154,7 @@ pub async fn update_institution(
 }
 
 pub async fn destroy_institution(user: Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<Redirect> {
-    super_admin(&user)?;
+    user.authorize(UserPolicy::manage_platform_catalog, ()).await?;
     let logo = db::transaction(async |_| {
         let target = db::table("institutions").filter(col("id").eq(id));
         let (logo,) = target
@@ -189,7 +183,8 @@ pub async fn journals(user: Authenticated<User>, Query(filters): Query<Filters>)
     let page = filters.page.unwrap_or(1).clamp(1, 1_000_000);
     let query = administration::manageable(&user);
     let total = query.count().await?;
-    if total == 0 && user.role != "super_admin" {
+    let can_create = user.can(UserPolicy::manage_platform_catalog, ()).await?;
+    if total == 0 && !can_create {
         return Err(laravel::abort(403));
     }
     let journals: Vec<super::journals::Journal> = query
@@ -201,13 +196,13 @@ pub async fn journals(user: Authenticated<User>, Query(filters): Query<Filters>)
     Ok(inertia::render(
         "AdminJournals",
         props! {
-            journals => journals, page => page, lastPage => total.div_ceil(15).max(1), canCreate => user.role == "super_admin",
+            journals => journals, page => page, lastPage => total.div_ceil(15).max(1), canCreate => can_create,
         },
     ))
 }
 
 pub async fn new_journal(user: Authenticated<User>) -> laravel::Result<Page> {
-    super_admin(&user)?;
+    user.authorize(UserPolicy::manage_platform_catalog, ()).await?;
     let institutions = institution_choices(None).await?;
     Ok(inertia::render(
         "AdminJournal",
@@ -224,7 +219,7 @@ pub async fn journal(user: Authenticated<User>, Params(id): Params<i64>) -> lara
         .first()
         .await?
         .or_abort(404)?;
-    let can_move = user.role == "super_admin";
+    let can_move = user.can(UserPolicy::manage_platform_catalog, ()).await?;
     let institutions = if can_move {
         institution_choices(Some(record.institution_id)).await?
     } else {
@@ -237,7 +232,7 @@ pub async fn journal(user: Authenticated<User>, Params(id): Params<i64>) -> lara
 }
 
 pub async fn store_journal(user: Authenticated<User>, Valid(form): Valid<JournalFields>) -> laravel::Result<Redirect> {
-    super_admin(&user)?;
+    user.authorize(UserPolicy::manage_platform_catalog, ()).await?;
     let institution = check_institution(form.institution_id, None).await?;
     let slug = unique_slug(
         db::table("journals").filter(col("institution_id").eq(institution)),
@@ -265,7 +260,7 @@ pub async fn update_journal(
     let existing: Journal = query.first().await?.or_abort(404)?;
     let institution_id = form.institution_id.unwrap_or(existing.institution_id);
     if institution_id != existing.institution_id {
-        super_admin(&user)?;
+        user.authorize(UserPolicy::manage_platform_catalog, ()).await?;
         check_institution(Some(institution_id), None).await?;
         if db::table("journals")
             .filter(col("id").ne(id) & col("institution_id").eq(institution_id) & col("slug").eq(&existing.slug))
@@ -301,7 +296,7 @@ pub async fn toggle_journal(user: Authenticated<User>, Params(id): Params<i64>) 
 }
 
 pub async fn destroy_journal(user: Authenticated<User>, Params(id): Params<i64>) -> laravel::Result<Redirect> {
-    super_admin(&user)?;
+    user.authorize(UserPolicy::manage_platform_catalog, ()).await?;
     let (logo, cover) = db::transaction(async |_| {
         let target = db::table("journals").filter(col("id").eq(id));
         let assets: (Option<String>, Option<String>) = target
@@ -323,13 +318,6 @@ pub async fn destroy_journal(user: Authenticated<User>, Params(id): Params<i64>)
     branding::remove("public", logo.as_deref(), "journals/logos/").await;
     branding::remove("public", cover.as_deref(), "journals/covers/").await;
     Ok(Redirect::to("/admin/journals"))
-}
-
-pub(super) fn super_admin(user: &User) -> laravel::Result<()> {
-    if user.role != "super_admin" {
-        return Err(laravel::abort(403));
-    }
-    Ok(())
 }
 
 async fn validate_domain(domain: Option<&str>, ignore: Option<i64>) -> laravel::Result<()> {
@@ -382,13 +370,13 @@ async fn institution_choices(current: Option<i64>) -> laravel::Result<Vec<Instit
         Some(id) => active | col("id").eq(id),
         None => active,
     };
-    Ok(db::table("institutions")
+    db::table("institutions")
         .filter(condition)
         .select(["id", "name", "is_active"])
         .order_by("name")
         .order_by("id")
         .get()
-        .await?)
+        .await
 }
 
 fn institution_details() -> db::Builder {

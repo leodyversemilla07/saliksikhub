@@ -151,17 +151,17 @@ pub async fn destroy(
 }
 
 pub(super) async fn can_review(user: &User, journal: i64) -> laravel::Result<bool> {
-    Ok(membership(journal)
+    membership(journal)
         .filter(col("user_id").eq(user.id) & col("role").eq("reviewer") & col("is_active").eq(true))
         .exists()
-        .await?)
+        .await
 }
 
 pub(super) async fn has_review_membership(user: &User) -> laravel::Result<bool> {
-    Ok(db::table("journal_user")
+    db::table("journal_user")
         .filter(col("user_id").eq(user.id) & col("role").eq("reviewer") & col("is_active").eq(true))
         .exists()
-        .await?)
+        .await
 }
 
 fn membership(journal: i64) -> db::Builder {

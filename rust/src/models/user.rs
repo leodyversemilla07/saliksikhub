@@ -1,4 +1,4 @@
-use laravel::auth::{Authenticatable, MustVerifyEmail, RememberToken};
+use laravel::auth::{Authenticatable, MustVerifyEmail, RememberToken, policy};
 use laravel::hash::PasswordHash;
 use laravel::mail::Address;
 use laravel::model::{Faker, IntoCreate, create, factory, model};
@@ -34,6 +34,15 @@ pub struct User {
     pub remember_token: Option<RememberToken>,
     pub created_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
+}
+
+pub struct UserPolicy;
+
+#[policy]
+impl UserPolicy {
+    pub fn manage_platform_catalog(user: &User) -> bool {
+        user.role == "super_admin"
+    }
 }
 
 #[factory(User)]

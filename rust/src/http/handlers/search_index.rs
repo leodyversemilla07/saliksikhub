@@ -77,11 +77,11 @@ fn slugs(query: db::Builder, limit: u64) -> db::Builder {
 }
 
 fn article_url(slug: String) -> laravel::Result<String> {
-    Ok(url::route(publications::article, slug)?)
+    url::route(publications::article, slug)
 }
 
 fn issue_url(slug: String) -> laravel::Result<String> {
-    Ok(url::route(publications::issue, slug)?)
+    url::route(publications::issue, slug)
 }
 
 fn append_url(xml: &mut String, url: &str, date: Option<Date>) {

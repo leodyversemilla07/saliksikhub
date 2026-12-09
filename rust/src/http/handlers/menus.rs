@@ -302,7 +302,7 @@ pub async fn navigation(journal: i64) -> laravel::Result<Navigation> {
 }
 
 async fn items(journal: i64) -> laravel::Result<Vec<MenuItem>> {
-    Ok(rows(journal)
+    rows(journal)
         .select([
             "id",
             "parent_id",
@@ -317,7 +317,7 @@ async fn items(journal: i64) -> laravel::Result<Vec<MenuItem>> {
         .order_by("order")
         .order_by("id")
         .get()
-        .await?)
+        .await
 }
 
 async fn destination(journal: i64, form: &Fields) -> laravel::Result<()> {

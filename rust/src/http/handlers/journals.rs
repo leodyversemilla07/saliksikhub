@@ -81,17 +81,17 @@ pub(super) async fn for_host(host: &str) -> laravel::Result<Option<Journal>> {
     }
 
     if let Some((subdomain, _)) = host.split_once('.') {
-        return Ok(active_journals()
+        return active_journals()
             .filter(col("j.slug").eq(subdomain))
             .order_by("j.id")
             .first()
-            .await?);
+            .await;
     }
     Ok(None)
 }
 
 pub(super) async fn default_journal() -> laravel::Result<Option<Journal>> {
-    Ok(active_journals().order_by("j.id").first().await?)
+    active_journals().order_by("j.id").first().await
 }
 
 pub async fn index(request: Request) -> laravel::Result<Json<Value>> {

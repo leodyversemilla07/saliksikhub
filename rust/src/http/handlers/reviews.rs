@@ -425,10 +425,10 @@ pub async fn submit(
     })
     .await;
     if let Err(error) = submitted {
-        if let Some(path) = annotation {
-            if let Err(cleanup_error) = storage::delete(&path).await {
-                tracing::error!(?cleanup_error, "failed to remove an unrecorded review attachment");
-            }
+        if let Some(path) = annotation
+            && let Err(cleanup_error) = storage::delete(&path).await
+        {
+            tracing::error!(?cleanup_error, "failed to remove an unrecorded review attachment");
         }
         return Err(error);
     }

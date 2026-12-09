@@ -124,10 +124,10 @@ pub async fn store(Valid(input): Valid<Installation>) -> laravel::Result<Redirec
 }
 
 async fn installed() -> laravel::Result<bool> {
-    Ok(db::table("platform_settings")
+    db::table("platform_settings")
         .filter(col("id").eq(1_i64))
         .exists()
-        .await?)
+        .await
 }
 
 fn slug_of(name: &str, fallback: &str) -> String {

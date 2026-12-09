@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use laravel::storage::{self, FileResponse};
 use serde_json::{Value, json};
 
-use super::{administration, catalog_admin};
-use crate::models::User;
+use super::administration;
+use crate::models::{User, UserPolicy};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -26,7 +26,7 @@ pub async fn upload_institution(
     Params(id): Params<i64>,
     Valid(form): Valid<Logo>,
 ) -> laravel::Result<Redirect> {
-    catalog_admin::super_admin(&user)?;
+    user.authorize(UserPolicy::manage_platform_catalog, ()).await?;
     replace("institutions", "logo_path", id, "institutions/logos/", &form.image).await?;
     Ok(Redirect::to(format!("/admin/institutions/{id}/edit")))
 }

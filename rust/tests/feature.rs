@@ -200,14 +200,14 @@ async fn journal(slug: &str) -> laravel::Result<i64> {
             "id",
         )
         .await?;
-    Ok(db::table("journals")
+    db::table("journals")
         .insert_get_id(
             values! {
                 institution_id: institution, name: slug, slug: slug,
             },
             "id",
         )
-        .await?)
+        .await
 }
 
 #[laravel::test]
@@ -1343,6 +1343,15 @@ async fn institutions_and_journals_can_be_configured_without_cross_journal_write
 
     let managing_editor = cms_editor(journal).await?;
     let unrelated = User::factory().create().await?;
+    app.post("/admin/institutions")
+        .acting_as(&managing_editor)
+        .json(json!({}))
+        .await
+        .assert_status(403);
+    app.get("/admin/journals/create")
+        .acting_as(&managing_editor)
+        .await
+        .assert_status(403);
     let update = json!({ "name": "Coastal Research", "issn": "1234-5678", "is_active": true });
     app.put(format!("/admin/journals/{journal}"))
         .acting_as(&unrelated)

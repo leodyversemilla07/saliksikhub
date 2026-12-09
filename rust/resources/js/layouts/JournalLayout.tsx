@@ -37,8 +37,10 @@ export default function JournalLayout({
 
     function search(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        const data = new FormData(event.currentTarget);
-        router.get('/search', { q: String(data.get('q') ?? '').trim() });
+        const query = new FormData(event.currentTarget).get('q');
+        if (typeof query === 'string') {
+            router.get('/search', { q: query.trim() });
+        }
     }
 
     return (

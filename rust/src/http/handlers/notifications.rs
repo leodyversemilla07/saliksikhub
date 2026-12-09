@@ -53,7 +53,7 @@ pub async fn index(user: Authenticated<User>, Query(filters): Query<Filters>) ->
 }
 
 pub(super) async fn unread_count(user: u64) -> laravel::Result<u64> {
-    Ok(owned(user).filter(col("read_at").is_null()).count().await?)
+    owned(user).filter(col("read_at").is_null()).count().await
 }
 
 pub async fn recent(user: Authenticated<User>) -> laravel::Result<Json<Value>> {

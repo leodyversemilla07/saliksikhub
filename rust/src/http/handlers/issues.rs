@@ -239,15 +239,14 @@ async fn check_available(journal: i64, current_id: Option<i64>, data: &IssueDeta
     {
         laravel::validation::invalid!(issue_number => "This journal already has an issue with that volume and number.");
     }
-    if let Some(doi) = &data.doi {
-        if db::table("issues")
+    if let Some(doi) = &data.doi
+        && db::table("issues")
             .filter(exclude_self)
             .filter(col("doi").eq(doi))
             .exists()
             .await?
-        {
-            laravel::validation::invalid!(doi => "This DOI is already assigned to an issue.");
-        }
+    {
+        laravel::validation::invalid!(doi => "This DOI is already assigned to an issue.");
     }
     Ok(())
 }
