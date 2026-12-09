@@ -8,7 +8,7 @@ use laravel::validation::ValidRequest;
 
 use crate::models::User;
 
-use super::{administration, member_admin, notifications};
+use super::{administration, member_admin, notifications, two_factor};
 
 #[laravel::input]
 #[validate(anyone)]
@@ -27,21 +27,26 @@ pub async fn show() -> Page {
     inertia::render("Login", props! {})
 }
 
-pub async fn store(auth: Auth<User>, credentials: ValidRequest<Credentials>) -> laravel::Result<Redirect> {
+pub async fn store(
+    auth: Auth<User>,
+    session: Session,
+    credentials: ValidRequest<Credentials>,
+) -> laravel::Result<Redirect> {
+    two_factor::forget_login(&session);
     let limit = Limit::per_minute(5);
     let key = format!("login:{}|{}", credentials.email, credentials.request().ip());
     rate_limit::check(&key, limit).await??;
 
-    if let Err(error) = auth
-        .attempt(&credentials.email, &credentials.password)
-        .remember(credentials.remember)
-        .await
-    {
+    let Some(user) = auth.validate(&credentials.email, &credentials.password).await? else {
         rate_limit::hit(&key, limit).await?;
-        return Err(error);
-    }
+        laravel::validation::invalid!(email => "These credentials do not match our records.");
+    };
 
     rate_limit::clear(&key).await?;
+    if let Some(challenge) = two_factor::begin_login(&user, &session, credentials.remember).await? {
+        return Ok(challenge);
+    }
+    auth.login(&user).remember(credentials.remember).await?;
     Ok(Redirect::intended(dashboard, ()))
 }
 

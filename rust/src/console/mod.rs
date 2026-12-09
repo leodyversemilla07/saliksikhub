@@ -1,3 +1,4 @@
+mod fortify_credentials;
 mod inspire;
 
 use laravel::schedule::{self, Schedule};

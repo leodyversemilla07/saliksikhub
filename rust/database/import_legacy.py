@@ -5,10 +5,12 @@ from contextlib import closing
 from datetime import datetime, timezone
 import filecmp
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -25,6 +27,7 @@ RUNTIME_TABLES = {
     "failed_jobs", "password_reset_tokens",
 }
 REQUIRED_SOURCE_TABLES = {"institutions", "journals", "users", "issues", "manuscripts"}
+FORTIFY_COLUMNS = {"two_factor_secret", "two_factor_recovery_codes", "two_factor_confirmed_at"}
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 BCRYPT = re.compile(r"\$2[aby]\$(?:0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}")
 SAFE_IMAGE_NAME = re.compile(r"[A-Za-z0-9._-]+")
@@ -122,8 +125,6 @@ def adapt_row(table, row, destination_columns, legacy_zone, uploads):
         result["email"] = row["email"].strip().lower()
         if not BCRYPT.fullmatch(row["password"] or ""):
             raise ImportFailure("an account password hash is incompatible with Rust bcrypt")
-        if row.get("two_factor_secret"):
-            raise ImportFailure("an account has two-factor credentials and requires Rust two-factor support")
         result.pop("remember_token", None)
         if avatar := row.get("avatar"):
             avatar = "avatars/" + avatar.removeprefix("avatars/")
@@ -169,13 +170,69 @@ def insert(connection, table, row):
     )
 
 
-def import_rows(source, destination, legacy_zone, uploads):
+def import_fortify_credentials(source, destination, legacy_zone, converter):
+    source_columns = columns(source, "users")
+    if "two_factor_secret" not in source_columns:
+        return 0, 0
+    if not FORTIFY_COLUMNS.issubset(source_columns):
+        if source.execute("SELECT 1 FROM users WHERE coalesce(two_factor_secret, '') <> '' LIMIT 1").fetchone():
+            raise ImportFailure("two-factor credentials have no confirmation or recovery code columns")
+        return 0, 0
+    if source.execute(
+        "SELECT 1 FROM users WHERE two_factor_confirmed_at IS NOT NULL AND coalesce(two_factor_secret, '') = '' LIMIT 1"
+    ).fetchone():
+        raise ImportFailure("a two-factor account is missing its authenticator secret")
+    records = source.execute(
+        "SELECT id, two_factor_secret, two_factor_recovery_codes, two_factor_confirmed_at "
+        "FROM users WHERE coalesce(two_factor_secret, '') <> '' ORDER BY id"
+    ).fetchall()
+    confirmed = [row for row in records if row["two_factor_confirmed_at"] is not None]
+    unconfirmed = len(records) - len(confirmed)
+    if not confirmed:
+        return 0, unconfirmed
+    if converter is None or not os.environ.get("SALIKSIKHUB_LEGACY_APP_KEY"):
+        raise ImportFailure("confirmed two-factor accounts require --fortify-converter and SALIKSIKHUB_LEGACY_APP_KEY")
+    if not os.environ.get("APP_KEY"):
+        raise ImportFailure("set APP_KEY to the Rust destination key before importing two-factor accounts")
+    if any(not row["two_factor_recovery_codes"] for row in confirmed):
+        raise ImportFailure("a confirmed two-factor account is missing its recovery code data")
+
+    try:
+        timestamps = {row["id"]: timestamp(row["two_factor_confirmed_at"], legacy_zone) for row in confirmed}
+    except (TypeError, ValueError) as error:
+        raise ImportFailure("a confirmed two-factor account has an invalid confirmation timestamp") from error
+    payload = [
+        {"user_id": row["id"], "secret": row["two_factor_secret"], "recovery_codes": row["two_factor_recovery_codes"]}
+        for row in confirmed
+    ]
+    result = subprocess.run(
+        [str(converter.resolve(strict=True)), "legacy:fortify-credentials"],
+        env={**os.environ, "DB_CONNECTION": "sqlite", "DATABASE_URL": "sqlite::memory:"},
+        input=json.dumps(payload), capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        raise ImportFailure("the Rust converter could not read the Fortify credentials with the supplied key and cipher")
+    try:
+        converted = json.loads(result.stdout)
+        if len(converted) != len(confirmed) or {row["user_id"] for row in converted} != timestamps.keys():
+            raise ImportFailure("the Rust converter returned a different set of accounts")
+        for row in converted:
+            insert(destination, "user_two_factor", {
+                "user_id": row["user_id"], "secret": row["secret"], "recovery_codes": row["recovery_codes"],
+                "last_used_step": -1, "confirmed_at": timestamps[row["user_id"]],
+            })
+    except (TypeError, KeyError, ValueError) as error:
+        raise ImportFailure("the Rust converter returned invalid credential data") from error
+    return len(converted), unconfirmed
+
+
+def import_rows(source, destination, legacy_zone, uploads, converter):
     source_tables = tables(source)
     missing = REQUIRED_SOURCE_TABLES - source_tables
     if missing:
         raise ImportFailure("legacy schema is missing " + ", ".join(sorted(missing)))
     target_tables = tables(destination)
-    if missing := set(TABLES) - target_tables:
+    if missing := (set(TABLES) | {"user_two_factor"}) - target_tables:
         raise ImportFailure("Rust template needs migrations for " + ", ".join(sorted(missing)))
     for table in sorted(target_tables - {"migrations", "expertises"}):
         if count(destination, table):
@@ -198,6 +255,8 @@ def import_rows(source, destination, legacy_zone, uploads):
             continue
         target_columns = columns(destination, table)
         legacy_only = set(columns(source, table)) - target_columns.keys()
+        if table == "users":
+            legacy_only -= FORTIFY_COLUMNS
         for column in sorted(legacy_only):
             if source.execute(
                 f"SELECT 1 FROM {identifier(table)} WHERE {identifier(column)} IS NOT NULL LIMIT 1"
@@ -221,6 +280,10 @@ def import_rows(source, destination, legacy_zone, uploads):
             transferred += 1
         imported[table] = transferred
 
+    confirmed, unconfirmed = import_fortify_credentials(source, destination, legacy_zone, converter)
+    imported["user_two_factor"] = confirmed
+    if unconfirmed:
+        omitted["unconfirmed_two_factor_setups"] = unconfirmed
     for expertise in fallback_expertises:
         destination.execute(
             "INSERT INTO expertises (name, slug, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
@@ -263,7 +326,7 @@ def build_bundle(args, bundle):
         destination.execute("PRAGMA foreign_keys = ON")
         destination.execute("BEGIN")
         destination.execute("PRAGMA defer_foreign_keys = ON")
-        report = import_rows(source, destination, ZoneInfo(args.timezone), uploads)
+        report = import_rows(source, destination, ZoneInfo(args.timezone), uploads, args.fortify_converter)
         destination.commit()
     return report
 
@@ -275,6 +338,7 @@ def main():
     parser.add_argument("--storage", type=Path, help="legacy storage/app directory containing private and public")
     parser.add_argument("--objects", type=Path, help="local mirror of legacy object storage keys")
     parser.add_argument("--timezone", default="UTC", help="legacy APP_TIMEZONE for timestamps without an offset")
+    parser.add_argument("--fortify-converter", type=Path, help="built Rust binary for converting two-factor credentials")
     parser.add_argument("--output", type=Path, help="new bundle directory to retain after verification")
     args = parser.parse_args()
     try:

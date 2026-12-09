@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, cms_admin, decisions, editorial,
     install, issues, journals, member_admin, menus, notifications, passwords, production, profile, publications,
-    registration, reviews, search_index, session, submissions, themes, verification,
+    registration, reviews, search_index, session, submissions, themes, two_factor, verification,
 };
 
 pub fn routes(route: &mut Router) {
@@ -17,6 +17,10 @@ pub fn routes(route: &mut Router) {
     route.middleware(RedirectIfAuthenticated).group(|route| {
         route.get("/login", session::show);
         route.post("/login", session::store);
+        route.get("/two-factor-challenge", two_factor::challenge);
+        route
+            .post("/two-factor-challenge", two_factor::verify)
+            .middleware(Throttle::per_minute(15).bucket("two-factor-challenge"));
         route.get("/register", registration::show);
         route
             .post("/register", registration::store)
@@ -36,6 +40,19 @@ pub fn routes(route: &mut Router) {
         route.patch("/profile", profile::update_profile);
         route.delete("/profile", profile::destroy);
         route.put("/user/password", profile::update_password);
+        route.get("/user/two-factor-authentication", two_factor::settings);
+        route
+            .post("/user/two-factor-authentication", two_factor::start)
+            .middleware(Throttle::per_minute(10).bucket("two-factor-setup"));
+        route
+            .post("/user/confirmed-two-factor-authentication", two_factor::confirm)
+            .middleware(Throttle::per_minute(10).bucket("two-factor-confirm"));
+        route
+            .delete("/user/two-factor-authentication", two_factor::disable)
+            .middleware(Throttle::per_minute(10).bucket("two-factor-disable"));
+        route
+            .post("/user/two-factor-recovery-codes", two_factor::regenerate)
+            .middleware(Throttle::per_minute(10).bucket("two-factor-recovery"));
         route.get("/profile/avatar", profile::show_avatar);
         route.post("/profile/avatar", profile::upload_avatar);
         route.get("/notifications", notifications::index);

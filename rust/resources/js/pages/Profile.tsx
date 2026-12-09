@@ -51,6 +51,9 @@ export default function Profile({
                     {status}
                 </p>
             )}
+            <Link href="/user/two-factor-authentication" className="mb-6 inline-block text-sm underline">
+                Two-factor authentication
+            </Link>
             <div className="grid max-w-3xl gap-6">
                 <Card>
                     <CardHeader>

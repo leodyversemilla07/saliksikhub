@@ -1,4 +1,5 @@
 from contextlib import closing
+import base64
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,20 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PHP_FIXTURE_KEY = "base64:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+RUST_FIXTURE_KEY = "base64:" + base64.b64encode(b"r" * 32).decode()
+FORTIFY_SECRET = (
+    "eyJpdiI6IkVCRVNFeFFWRmhjWUdSb2JIQjBlSHc9PSIsInZhbHVlIjoiKzJVaVM5bzhYUXE3a1RzbnM2"
+    "ZHJsdTJCa0pZa3hHM095SmNKYlkramVnQjcwMTZzSHVKNklTV0VXK3p1RVRJUyIsIm1hYyI6IjRmM2Q2"
+    "YWNjOGVjYjhmMzdlYjY0MDYwNWMxZWJkNzU4ODQxOWI5Zjc0MWY0MmI5NWY4MjkyZGRiZTI2NWIxNjIi"
+    "LCJ0YWciOiIifQ=="
+)
+FORTIFY_RECOVERY = (
+    "eyJpdiI6IkVSSVRGQlVXRnhnWkdoc2NIUjRmSUE9PSIsInZhbHVlIjoiTkZLeXd4U3d2VVNTRzlkTlk0"
+    "TS9nU2ducElaOGpPMWdoNmRmcWtpSnhCSC9VRlVpOER1dzV2SzE0SXgrUUFUNiIsIm1hYyI6IjI3Zjdi"
+    "ZmE2YTk2OWQ3NjEwOTc3YzYwZmUyYjkzMDMxZGU1MDBmNGNiZjRkYzViY2E1MTFlMmEwZGI4MzYyZjYi"
+    "LCJ0YWciOiIifQ=="
+)
 FIXTURE = """
 CREATE TABLE institutions (id INTEGER PRIMARY KEY, name TEXT, slug TEXT);
 INSERT INTO institutions VALUES (9, 'Sample University', 'sample');
@@ -17,12 +32,13 @@ CREATE TABLE journals (id INTEGER PRIMARY KEY, institution_id INTEGER, name TEXT
 INSERT INTO journals VALUES (15, 9, 'Sample Journal', 'sample', 'journals/logos/sample.png');
 CREATE TABLE users (
     id INTEGER PRIMARY KEY, firstname TEXT, lastname TEXT, role TEXT, email TEXT, password TEXT,
-    email_verified_at TEXT, remember_token TEXT, avatar TEXT, two_factor_secret TEXT, bio TEXT
+    email_verified_at TEXT, remember_token TEXT, avatar TEXT, two_factor_secret TEXT, bio TEXT,
+    two_factor_recovery_codes TEXT, two_factor_confirmed_at TEXT
 );
 INSERT INTO users VALUES (
     42, 'Example', 'Editor', 'super_admin', 'EDITOR@example.test',
     '$2y$04$abcdefghijklmnopqrstuuD4tR9IlsZB1ooJsLAMJPOpopsLBamnu',
-    '2022-11-20 09:30:00', 'legacy-token', 'sample.png', NULL, 'A legacy biography'
+    '2022-11-20 09:30:00', 'legacy-token', 'sample.png', NULL, 'A legacy biography', NULL, NULL
 );
 CREATE TABLE platform_settings (id INTEGER PRIMARY KEY, platform_name TEXT);
 INSERT INTO platform_settings VALUES (7, 'Sample Research Platform');
@@ -64,9 +80,9 @@ class LegacyImportTest(unittest.TestCase):
         temporary = TemporaryDirectory(prefix="saliksikhub-import-test-")
         cls.addClassCleanup(temporary.cleanup)
         cls.template = Path(temporary.name) / "template.sqlite"
-        binary = Path(os.environ.get("SALIKSIKHUB_BINARY", ROOT / "target/debug/saliksikhub"))
+        cls.binary = Path(os.environ.get("SALIKSIKHUB_BINARY", ROOT / "target/debug/saliksikhub")).resolve()
         subprocess.run(
-            [str(binary.resolve()), "migrate"], cwd=ROOT, check=True, capture_output=True, text=True,
+            [str(cls.binary), "migrate"], cwd=ROOT, check=True, capture_output=True, text=True,
             env={**os.environ, "APP_ENV": "testing", "DB_CONNECTION": "sqlite",
                  "DATABASE_URL": cls.template.as_uri().replace("file:", "sqlite:", 1) + "?mode=rwc"},
         )
@@ -90,17 +106,23 @@ class LegacyImportTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(contents)
 
-    def run_import(self, *arguments):
+    def run_import(self, *arguments, env=None):
         return subprocess.run(
             [sys.executable, str(ROOT / "database/import_legacy.py"), "--source", str(self.source),
              "--template", str(self.template), "--storage", str(self.storage),
              "--objects", str(self.objects), "--timezone", "Asia/Manila", *arguments],
-            check=False, capture_output=True, text=True,
+            check=False, capture_output=True, text=True, env=env,
         )
 
-    def change_source(self, sql):
+    def change_source(self, sql, parameters=()):
         with closing(sqlite3.connect(self.source)) as source, source:
-            source.execute(sql)
+            source.execute(sql, parameters)
+
+    def add_fortify_credentials(self):
+        self.change_source(
+            "UPDATE users SET two_factor_secret = ?, two_factor_recovery_codes = ?, two_factor_confirmed_at = ?",
+            (FORTIFY_SECRET, FORTIFY_RECOVERY, "2023-12-01 12:00:00"),
+        )
 
     def test_bundle_keeps_relations_credentials_and_file_visibility(self):
         source_before = self.source.read_bytes()
@@ -162,10 +184,35 @@ class LegacyImportTest(unittest.TestCase):
         failure = self.run_import()
         self.assertEqual(1, failure.returncode)
         self.assertIn("upload path is not a relative storage key", failure.stderr)
-        self.change_source("UPDATE users SET avatar = NULL, two_factor_secret = 'php-encrypted-secret'")
+        self.change_source("UPDATE users SET avatar = NULL")
+        self.add_fortify_credentials()
         failure = self.run_import()
         self.assertEqual(1, failure.returncode)
-        self.assertIn("requires Rust two-factor support", failure.stderr)
+        self.assertIn("confirmed two-factor accounts require --fortify-converter", failure.stderr)
+
+    def test_confirmed_fortify_credentials_are_reencrypted_and_transferred(self):
+        self.add_fortify_credentials()
+        secrets = {
+            **os.environ, "APP_KEY": RUST_FIXTURE_KEY, "APP_CIPHER": "AES-256-CBC",
+            "SALIKSIKHUB_LEGACY_APP_KEY": RUST_FIXTURE_KEY, "SALIKSIKHUB_LEGACY_CIPHER": "AES-256-CBC",
+        }
+        args = ("--fortify-converter", str(self.binary), "--output", str(self.output))
+        wrong_key = self.run_import(*args, env=secrets)
+        self.assertEqual(1, wrong_key.returncode)
+        self.assertFalse(self.output.exists())
+        self.assertIn("could not read the Fortify credentials", wrong_key.stderr)
+
+        transfer = self.run_import(*args, env={**secrets, "SALIKSIKHUB_LEGACY_APP_KEY": PHP_FIXTURE_KEY})
+        self.assertEqual(0, transfer.returncode, transfer.stderr)
+        self.assertEqual(1, json.loads(transfer.stdout)["imported_rows"]["user_two_factor"])
+        with closing(sqlite3.connect(self.output / "storage/app/database.sqlite")) as bundle:
+            user_id, secret, codes, used_step, date = bundle.execute(
+                "SELECT user_id, secret, recovery_codes, last_used_step, confirmed_at FROM user_two_factor"
+            ).fetchone()
+            self.assertEqual((42, -1, "2023-12-01T04:00:00+00:00"), (user_id, used_step, date))
+            self.assertNotEqual(secret, FORTIFY_SECRET)
+            self.assertNotEqual(codes, FORTIFY_RECOVERY)
+            self.assertNotIn("test-code", codes)
 
 
 if __name__ == "__main__":

@@ -22,4 +22,5 @@ pub mod search_index;
 pub mod session;
 pub mod submissions;
 pub mod themes;
+pub mod two_factor;
 pub mod verification;

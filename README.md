@@ -46,9 +46,10 @@ and publication. Published articles include structured metadata, and
 manage their profiles, passwords, and workflow notifications. The administration
 screens cover institutions, journals, issues, announcements, CMS pages and
 sections, navigation menus, journal themes and branding, and member roles.
-Two-factor authentication, publication versions and galleys, DOI registration,
-indexing exports, usage reports, payments, subscriptions, and the production
-database and upload transfer are still pending.
+Accounts can set up two-factor sign-in from their profile using an authenticator
+app and one-time recovery codes. Publication versions and galleys, DOI
+registration, indexing exports, usage reports, payments, subscriptions, and the
+production database and upload transfer are still pending.
 
 Use Rust 1.99 and a Node.js version supported by `rust/package.json`:
 
@@ -76,8 +77,7 @@ emails. Check changes with `cargo fmt --check`,
 The SQLite importer takes a consistent PHP database snapshot and the matching
 file backup. It preserves record IDs and bcrypt passwords for the features
 already ported to Rust. It checks foreign keys and referenced files, and reports
-legacy tables and fields that still need a migration. Accounts with two-factor
-credentials require the Rust two-factor feature before they can be imported.
+legacy tables and fields that still need a migration.
 
 From `rust/`, create an empty database with the Rust migrations and run the
 rehearsal with Python 3.10 or newer:
@@ -98,6 +98,14 @@ Add `--output "$migration_dir/bundle"` to keep the verified copy, with the
 database and files under `storage/app` and a summary in `report.json`.
 The bundle contains account hashes and private uploads. Use it in an isolated
 Rust staging instance and review the report before planning a cutover.
+
+For confirmed Fortify two-factor accounts, build the Rust binary and pass
+`--fortify-converter target/debug/saliksikhub`. Set
+`SALIKSIKHUB_LEGACY_APP_KEY` to the PHP encryption key and `APP_KEY` to the key
+the destination Rust app will use. The converter re-encrypts existing
+authenticator keys and unused recovery codes. For a PHP cipher other than
+AES-256-CBC, set `SALIKSIKHUB_LEGACY_CIPHER` as well. The report counts any
+unconfirmed setups so those users can start setup again in Rust.
 
 Run the importer tests from `rust/` with `cargo build` followed by
 `python3 -B -m unittest discover -s tests -p test_legacy_import.py`.
