@@ -3,7 +3,19 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import JournalLayout from '@/layouts/JournalLayout';
 
-export default function Dashboard({ name, role }: { name: string; role: string }) {
+export default function Dashboard({
+    name,
+    role,
+    administersJournal,
+    editsJournal,
+    reviewsJournal,
+}: {
+    name: string;
+    role: string;
+    administersJournal: boolean;
+    editsJournal: boolean;
+    reviewsJournal: boolean;
+}) {
     return (
         <JournalLayout journal={null} title="Dashboard">
             <h1 className="mb-8 font-serif text-5xl">Dashboard</h1>
@@ -18,20 +30,19 @@ export default function Dashboard({ name, role }: { name: string; role: string }
                             My submissions
                         </Link>
                     )}
-                    {role === 'reviewer' && (
+                    {reviewsJournal && (
                         <Link href="/reviewer/reviews" className="mb-5 block underline">
                             My reviews
                         </Link>
                     )}
-                    {[
-                        'super_admin',
-                        'managing_editor',
-                        'editor_in_chief',
-                        'associate_editor',
-                        'language_editor',
-                    ].includes(role) && (
+                    {editsJournal && (
                         <Link href="/editor" className="mb-5 block underline">
                             Editorial manuscripts
+                        </Link>
+                    )}
+                    {administersJournal && (
+                        <Link href="/admin" className="mb-5 block underline">
+                            Journal administration
                         </Link>
                     )}
                     <Form action="/logout" method="post">

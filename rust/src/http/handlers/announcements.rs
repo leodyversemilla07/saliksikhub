@@ -78,5 +78,6 @@ pub async fn show(Params(slug): Params<String>, request: Request) -> laravel::Re
 fn published(journal_id: i64) -> db::Builder {
     db::table("announcements as a")
         .filter(col("a.journal_id").eq(journal_id) & col("a.is_published").eq(true))
+        .filter(col("a.published_at").is_null() | col("a.published_at").le(laravel::now()))
         .filter(col("a.expires_at").is_null() | col("a.expires_at").gt(laravel::now()))
 }

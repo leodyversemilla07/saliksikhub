@@ -425,6 +425,7 @@ async fn assigned_reviewers_can_complete_a_report_without_exposing_it_to_the_aut
         .insert([
             values! { journal_id: journal, user_id: editor.id, role: "managing_editor" },
             values! { journal_id: journal, user_id: reviewer.id, role: "reviewer" },
+            values! { journal_id: journal, user_id: other_reviewer.id, role: "reviewer" },
         ])
         .await?;
     let manuscript = db::table("manuscripts").insert_get_id(values! {
@@ -771,4 +772,234 @@ async fn password_reset_links_are_single_use(app: Application) -> laravel::Resul
         .await
         .assert_authenticated_as(&user);
     Ok(())
+}
+
+#[laravel::test]
+async fn announcement_admin_can_publish_and_schedule_only_in_manageable_journals(
+    app: Application,
+) -> laravel::Result<()> {
+    let primary = journal("primary").await?;
+    let secondary = journal("secondary").await?;
+    let editor = cms_editor(primary).await?;
+    let author = User::factory().create().await?;
+    let current = json!({ "selected_journal_id": primary });
+    let path = "/admin/announcements";
+    let form = [
+        ("title", "Call for research papers"),
+        ("kind", "call_for_papers"),
+        ("content", "We are accepting manuscripts."),
+        ("is_published", "1"),
+        ("published_at", "2099-01-01T12:00"),
+        ("expires_at", "2099-01-15T12:00"),
+    ];
+    app.post(path)
+        .acting_as(&author)
+        .with_session(current.clone())
+        .form(form)
+        .await
+        .assert_status(404);
+    app.post(path)
+        .acting_as(&editor)
+        .with_session(json!({ "selected_journal_id": secondary }))
+        .form(form)
+        .await
+        .assert_status(404);
+    app.post(path)
+        .acting_as(&editor)
+        .with_session(current.clone())
+        .form(form)
+        .await
+        .assert_redirect_to(path);
+    let row: (i64, String) = db::table("announcements")
+        .select(["id", "slug"])
+        .first()
+        .await?
+        .unwrap();
+    let public_url = format!("/announcements/{}", row.1);
+    app.get(&public_url)
+        .with_session(current.clone())
+        .await
+        .assert_status(404);
+
+    let published = [
+        ("title", "Call for research papers"),
+        ("kind", "call_for_papers"),
+        ("content", "We are accepting manuscripts."),
+        ("is_published", "1"),
+        ("published_at", "2001-01-01T12:00"),
+    ];
+    app.put(format!("{path}/{}", row.0))
+        .acting_as(&editor)
+        .with_session(current.clone())
+        .form(published)
+        .await
+        .assert_redirect_to(path);
+    app.get(&public_url)
+        .with_session(current.clone())
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("announcement.title", "Call for research papers");
+    app.delete(format!("{path}/{}", row.0))
+        .acting_as(&editor)
+        .with_session(current.clone())
+        .await
+        .assert_redirect_to(path);
+    app.get(&public_url).with_session(current).await.assert_status(404);
+    Ok(())
+}
+
+#[laravel::test]
+async fn cms_pages_can_be_edited_and_sections_remain_scoped_to_their_page(app: Application) -> laravel::Result<()> {
+    let primary = journal("primary").await?;
+    let secondary = journal("secondary").await?;
+    let editor = cms_editor(primary).await?;
+    let other = cms_editor(secondary).await?;
+    let base = format!("/admin/journals/{primary}/cms/pages");
+    let form = [
+        ("title", "About the journal"),
+        ("slug", "about"),
+        ("kind", "about"),
+        ("is_published", "1"),
+        ("show_in_menu", "1"),
+    ];
+    app.post(&base).acting_as(&other).form(form).await.assert_status(404);
+    app.post(&base).acting_as(&editor).form(form).await.assert_redirect();
+    let page: i64 = db::table("journal_pages")
+        .filter(db::col("journal_id").eq(primary))
+        .value("id")
+        .await?
+        .unwrap();
+    let other_page = db::table("journal_pages")
+        .insert_get_id(
+            values! {
+                journal_id: secondary, title: "Private page", slug: "private",
+            },
+            "id",
+        )
+        .await?;
+    let foreign_section = db::table("journal_page_sections")
+        .insert_get_id(
+            values! {
+                journal_page_id: other_page, name: "Private section", type: "text",
+            },
+            "id",
+        )
+        .await?;
+    let sections = format!("{base}/{page}/sections");
+    app.post(&sections)
+        .acting_as(&editor)
+        .form([
+            ("name", "Invalid"),
+            ("kind", "text"),
+            ("content", "[1]"),
+            ("is_visible", "1"),
+        ])
+        .await
+        .assert_invalid(&["content"]);
+    app.post(&sections)
+        .acting_as(&editor)
+        .form([
+            ("name", "Introduction"),
+            ("kind", "text"),
+            ("content", r#"{"body":"Visible journal introduction"}"#),
+            ("is_visible", "1"),
+        ])
+        .await
+        .assert_redirect_to(format!("{base}/{page}"));
+    app.delete(format!("{sections}/{foreign_section}"))
+        .acting_as(&editor)
+        .await
+        .assert_status(404);
+    app.get("/page/about")
+        .with_session(json!({ "selected_journal_id": primary }))
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("sections.0.content.body", "Visible journal introduction");
+
+    let section: i64 = db::table("journal_page_sections")
+        .filter(db::col("journal_page_id").eq(page))
+        .value("id")
+        .await?
+        .unwrap();
+    app.put(format!("{sections}/{section}"))
+        .acting_as(&editor)
+        .form([
+            ("name", "Introduction"),
+            ("kind", "text"),
+            ("content", r#"{"body":"Visible journal introduction"}"#),
+            ("is_visible", "0"),
+        ])
+        .await
+        .assert_redirect_to(format!("{base}/{page}"));
+    app.get("/page/about")
+        .with_session(json!({ "selected_journal_id": primary }))
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .missing("sections.0");
+    Ok(())
+}
+
+#[laravel::test]
+async fn journal_membership_grants_and_revokes_editorial_access_in_one_journal(
+    app: Application,
+) -> laravel::Result<()> {
+    let primary = journal("primary").await?;
+    let secondary = journal("secondary").await?;
+    let admin = cms_editor(primary).await?;
+    let account = User::factory().create().await?;
+    let current = json!({ "selected_journal_id": primary });
+    app.get("/editor")
+        .acting_as(&account)
+        .with_session(current.clone())
+        .await
+        .assert_status(403);
+
+    let base = "/admin/journal-users";
+    app.post(base)
+        .acting_as(&admin)
+        .with_session(current.clone())
+        .form([("email", account.email.as_str()), ("role", "associate_editor")])
+        .await
+        .assert_redirect_to(base);
+    app.get("/editor")
+        .acting_as(&account)
+        .with_session(current.clone())
+        .await
+        .assert_ok();
+    app.get("/editor")
+        .acting_as(&account)
+        .with_session(json!({ "selected_journal_id": secondary }))
+        .await
+        .assert_status(403);
+
+    let member: i64 = db::table("journal_user")
+        .filter(db::col("user_id").eq(account.id))
+        .value("id")
+        .await?
+        .unwrap();
+    app.put(format!("{base}/{member}"))
+        .acting_as(&admin)
+        .with_session(current.clone())
+        .form([("role", "associate_editor"), ("is_active", "0")])
+        .await
+        .assert_redirect_to(base);
+    app.get("/editor")
+        .acting_as(&account)
+        .with_session(current)
+        .await
+        .assert_status(403);
+    Ok(())
+}
+
+async fn cms_editor(journal: i64) -> laravel::Result<User> {
+    let user = User::factory().create().await?;
+    db::table("journal_user")
+        .insert(values! {
+            journal_id: journal, user_id: user.id, role: "managing_editor",
+        })
+        .await?;
+    Ok(user)
 }

@@ -1,9 +1,13 @@
+pub mod administration;
+pub mod announcement_admin;
 pub mod announcements;
+pub mod cms_admin;
 pub mod decisions;
 pub mod editorial;
 pub mod install;
 pub mod issues;
 pub mod journals;
+pub mod member_admin;
 pub mod passwords;
 pub mod production;
 pub mod publications;

@@ -3,8 +3,8 @@ use laravel::http::middleware::{LimitUploads, PreventRequestForgery, Throttle};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    announcements, decisions, editorial, install, issues, journals, passwords, production, publications, registration,
-    reviews, session, submissions, verification,
+    administration, announcement_admin, announcements, cms_admin, decisions, editorial, install, issues, journals,
+    member_admin, passwords, production, publications, registration, reviews, session, submissions, verification,
 };
 
 pub fn routes(route: &mut Router) {
@@ -38,6 +38,36 @@ pub fn routes(route: &mut Router) {
             .middleware(Throttle::per_minute(6).bucket("verification-verify"));
         route.middleware(RequireVerifiedEmail).group(|route| {
             route.get("/dashboard", session::dashboard);
+            route.get("/admin", administration::index);
+            route.post("/admin/journals/{id}/select", administration::select);
+            route.get("/admin/journals/{journal}/cms/pages", cms_admin::index);
+            route.get("/admin/journals/{journal}/cms/pages/create", cms_admin::create);
+            route.post("/admin/journals/{journal}/cms/pages", cms_admin::store);
+            route.get("/admin/journals/{journal}/cms/pages/{page}", cms_admin::edit);
+            route.put("/admin/journals/{journal}/cms/pages/{page}", cms_admin::update);
+            route.delete("/admin/journals/{journal}/cms/pages/{page}", cms_admin::destroy);
+            route.post(
+                "/admin/journals/{journal}/cms/pages/{page}/sections",
+                cms_admin::store_section,
+            );
+            route.put(
+                "/admin/journals/{journal}/cms/pages/{page}/sections/{section}",
+                cms_admin::update_section,
+            );
+            route.delete(
+                "/admin/journals/{journal}/cms/pages/{page}/sections/{section}",
+                cms_admin::destroy_section,
+            );
+            route.get("/admin/journal-users", member_admin::index);
+            route.post("/admin/journal-users", member_admin::store);
+            route.put("/admin/journal-users/{id}", member_admin::update);
+            route.delete("/admin/journal-users/{id}", member_admin::destroy);
+            route.get("/admin/announcements", announcement_admin::index);
+            route.get("/admin/announcements/create", announcement_admin::create);
+            route.post("/admin/announcements", announcement_admin::store);
+            route.get("/admin/announcements/{id}/edit", announcement_admin::edit);
+            route.put("/admin/announcements/{id}", announcement_admin::update);
+            route.delete("/admin/announcements/{id}", announcement_admin::destroy);
             route.get("/editor", editorial::index);
             route.get("/editor/issues", issues::index);
             route.get("/editor/issues/create", issues::create);

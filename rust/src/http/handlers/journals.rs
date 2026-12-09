@@ -32,10 +32,9 @@ struct JournalSection {
     content: Option<Value>,
 }
 
-fn active_journals() -> db::Builder {
+pub(super) fn catalog() -> db::Builder {
     db::table("journals as j")
         .join("institutions as i", col("i.id").eq(col("j.institution_id")))
-        .filter(col("j.is_active").eq(true))
         .select([
             "j.id",
             "j.name",
@@ -46,6 +45,10 @@ fn active_journals() -> db::Builder {
             "j.eissn",
         ])
         .add_select([col("i.name").alias("institution")])
+}
+
+fn active_journals() -> db::Builder {
+    catalog().filter(col("j.is_active").eq(true))
 }
 
 pub async fn current(request: &Request) -> laravel::Result<Option<Journal>> {

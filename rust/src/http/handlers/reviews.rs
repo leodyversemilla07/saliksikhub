@@ -9,7 +9,7 @@ use laravel::time::{
 };
 use serde::Serialize;
 
-use super::{editorial, journals};
+use super::{editorial, journals, member_admin};
 use crate::models::User;
 
 const ASSIGNABLE: [&str; 4] = [
@@ -426,10 +426,11 @@ fn eligible_reviewers(journal_id: i64, manuscript_id: i64) -> db::Builder {
 }
 
 async fn reviewer_journal(user: &User, request: &Request) -> laravel::Result<journals::Journal> {
-    if user.role != "reviewer" {
+    let journal = journals::current(request).await?.or_abort(404)?;
+    if !member_admin::can_review(user, journal.id).await? {
         return Err(laravel::abort(403));
     }
-    journals::current(request).await?.or_abort(404)
+    Ok(journal)
 }
 
 fn owned(journal_id: i64, user_id: u64) -> db::Builder {
