@@ -1,12 +1,14 @@
-use laravel::auth::{Authenticate, RedirectIfAuthenticated, RequireVerifiedEmail};
-use laravel::http::middleware::{LimitUploads, PreventRequestForgery, Throttle};
+use laravel::auth::{Authenticate, RequireVerifiedEmail};
+use laravel::http::middleware::{LimitUploads, PreventRequestForgery};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, cms_admin, decisions, editorial,
-    install, issues, journals, member_admin, menus, notifications, passwords, production, profile, publications,
-    registration, reviews, search_index, session, submissions, themes, two_factor, verification,
+    install, issues, journals, member_admin, menus, notifications, production, publications, reviews, search_index,
+    session, submissions, themes,
 };
+
+use super::account;
 
 pub fn routes(route: &mut Router) {
     route.get("/", journals::home);
@@ -14,59 +16,13 @@ pub fn routes(route: &mut Router) {
     route.get("/sitemap.xml", search_index::sitemap);
     route.get("/install", install::show);
     route.post("/install", install::store);
-    route.middleware(RedirectIfAuthenticated).group(|route| {
-        route.get("/login", session::show);
-        route.post("/login", session::store);
-        route.get("/two-factor-challenge", two_factor::challenge);
-        route
-            .post("/two-factor-challenge", two_factor::verify)
-            .middleware(Throttle::per_minute(15).bucket("two-factor-challenge"));
-        route.get("/register", registration::show);
-        route
-            .post("/register", registration::store)
-            .middleware(Throttle::per_minute(6).bucket("register"));
-        route.get("/forgot-password", passwords::request);
-        route
-            .post("/forgot-password", passwords::send)
-            .middleware(Throttle::per_minute(6).bucket("send-reset"));
-        route.get("/reset-password/{token}", passwords::edit);
-        route
-            .post("/reset-password", passwords::update)
-            .middleware(Throttle::per_minute(6).bucket("reset"));
-    });
+    account::routes(route);
     route.middleware(Authenticate).group(|route| {
-        route.post("/logout", session::destroy);
-        route.get("/profile", profile::edit);
-        route.patch("/profile", profile::update_profile);
-        route.delete("/profile", profile::destroy);
-        route.put("/user/password", profile::update_password);
-        route.get("/user/two-factor-authentication", two_factor::settings);
-        route
-            .post("/user/two-factor-authentication", two_factor::start)
-            .middleware(Throttle::per_minute(10).bucket("two-factor-setup"));
-        route
-            .post("/user/confirmed-two-factor-authentication", two_factor::confirm)
-            .middleware(Throttle::per_minute(10).bucket("two-factor-confirm"));
-        route
-            .delete("/user/two-factor-authentication", two_factor::disable)
-            .middleware(Throttle::per_minute(10).bucket("two-factor-disable"));
-        route
-            .post("/user/two-factor-recovery-codes", two_factor::regenerate)
-            .middleware(Throttle::per_minute(10).bucket("two-factor-recovery"));
-        route.get("/profile/avatar", profile::show_avatar);
-        route.post("/profile/avatar", profile::upload_avatar);
         route.get("/notifications", notifications::index);
         route.get("/api/notifications", notifications::recent);
         route.post("/api/notifications/read-all", notifications::read_all);
         route.post("/api/notifications/{id}/read", notifications::read);
         route.post("/notifications/{id}/open", notifications::open);
-        route.get("/verify-email", verification::notice);
-        route
-            .post("/verify-email", verification::resend)
-            .middleware(Throttle::per_minute(6).bucket("verification-resend"));
-        route
-            .get("/verify-email/{id}/{hash}", verification::verify)
-            .middleware(Throttle::per_minute(6).bucket("verification-verify"));
         route.middleware(RequireVerifiedEmail).group(|route| {
             route.get("/dashboard", session::dashboard);
             route.get("/admin", administration::index);

@@ -456,12 +456,10 @@ mod tests {
             .await
             .assert_redirect_to("/login");
 
-        let pending = app.post("/login").form(credentials).await;
+        let requested = app.get("/profile").await;
+        requested.assert_redirect_to("/login");
+        let pending = app.post("/login").with_cookies_from(&requested).form(credentials).await;
         pending.assert_redirect_to(CHALLENGE).assert_guest();
-        app.get("/dashboard")
-            .with_cookies_from(&pending)
-            .await
-            .assert_redirect_to("/login");
         app.post(CHALLENGE)
             .with_cookies_from(&pending)
             .form([("code", code.as_str())])
@@ -476,7 +474,7 @@ mod tests {
             .with_cookies_from(&pending)
             .form([("code", code.as_str())])
             .await;
-        authenticated.assert_redirect_to("/dashboard").assert_authenticated();
+        authenticated.assert_redirect_to("/profile").assert_authenticated();
         let pending = app.post("/login").form(credentials).await;
         app.post(CHALLENGE)
             .with_cookies_from(&pending)

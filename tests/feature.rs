@@ -802,9 +802,13 @@ async fn password_reset_links_are_single_use(app: Application) -> laravel::Resul
     let messages = mail.queued::<ResetPasswordEmail>();
     assert_eq!(messages.len(), 1);
     let message = messages[0].mailable();
+    app.get(format!("/reset-password/invalid?email={}", user.email))
+        .await
+        .assert_redirect_to("/forgot-password");
     app.get(&message.url)
         .await
         .assert_ok()
+        .assert_header("cache-control", "private, no-store")
         .assert_inertia()
         .component("ResetPassword");
     let reset = [
@@ -817,6 +821,7 @@ async fn password_reset_links_are_single_use(app: Application) -> laravel::Resul
         .form(reset)
         .await
         .assert_redirect_to("/login");
+    app.get(&message.url).await.assert_redirect_to("/forgot-password");
     app.post("/reset-password").form(reset).await.assert_invalid(&["email"]);
     app.post("/login")
         .form([("email", user.email.as_str()), ("password", "a-new-test-password")])

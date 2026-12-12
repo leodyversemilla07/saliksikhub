@@ -5,7 +5,7 @@ use laravel::inertia::{self, Page, props};
 use laravel::model::create;
 use laravel::prelude::*;
 
-use super::journals;
+use super::{journals, verification};
 use crate::models::User;
 
 #[laravel::input]
@@ -77,5 +77,5 @@ pub async fn store(
 
     auth.login(&user).await?;
     verification.send_link(&user).await?;
-    Ok(Redirect::to("/verify-email"))
+    Ok(redirect!(verification::notice))
 }

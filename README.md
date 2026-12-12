@@ -55,6 +55,14 @@ npm run check
 npm run build
 ```
 
+## Authentication
+
+SaliksikHub uses Laravel for Rust's session guard and `model::Users<User>`,
+`Passwords<User>` for reset links, and `EmailVerification<User>` for signed
+verification links. Account routes run in the framework's web middleware group.
+SaliksikHub adds its authenticator challenge between `Auth::validate` and
+`Auth::login`. [Authentication](https://docs.rs/crate/laravel-rust/0.2.0/source/docs/authentication.md) · [Password reset](https://docs.rs/crate/laravel-rust/0.2.0/source/docs/passwords.md) · [Email verification](https://docs.rs/crate/laravel-rust/0.2.0/source/docs/verification.md)
+
 ## Transfer legacy data
 
 The importer reads a consistent legacy SQLite snapshot and the matching file
@@ -77,7 +85,8 @@ Pass `--objects /path/to/object-storage-backup` for uploads from an object store
 The directory should mirror its object keys. Pass `--timezone` with the legacy
 app's `APP_TIMEZONE` if it differs from UTC.
 
-For confirmed Fortify two-factor accounts, build the Rust binary and pass
+To preserve confirmed two-factor setups from a Fortify snapshot during the
+offline transfer, build the Rust binary and pass
 `--fortify-converter target/debug/saliksikhub`. Set
 `SALIKSIKHUB_LEGACY_APP_KEY` to the PHP encryption key and `APP_KEY` to the key the
 destination Rust app will use. For a PHP cipher other than AES-256-CBC, set

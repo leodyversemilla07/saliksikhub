@@ -18,7 +18,7 @@ pub async fn resend(user: Authenticated<User>, verification: EmailVerification<U
         return Ok(Redirect::intended(session::dashboard, ()));
     }
     verification.send_link(&user).await?;
-    Ok(Redirect::to("/verify-email").with("status", "A new verification link was sent."))
+    Ok(redirect!(notice).with("status", "A new verification link was sent."))
 }
 
 #[laravel::auth::page(verify_email)]
