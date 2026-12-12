@@ -1,5 +1,5 @@
 use laravel::auth::{Authenticate, RequireVerifiedEmail};
-use laravel::http::middleware::{LimitUploads, PreventRequestForgery};
+use laravel::http::middleware::LimitUploads;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
@@ -161,7 +161,5 @@ pub fn routes(route: &mut Router) {
     route.get("/manuscripts/{slug}", publications::article);
     route.get("/search", publications::search);
 
-    route
-        .fallback(async || laravel::abort(404))
-        .without_middleware::<PreventRequestForgery>();
+    route.fallback(async || laravel::abort(404));
 }

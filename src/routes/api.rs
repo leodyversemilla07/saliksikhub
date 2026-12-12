@@ -1,5 +1,3 @@
 use laravel::prelude::Router;
 
-pub fn routes(route: &mut Router) {
-    route.fallback(async || laravel::abort(404));
-}
+pub fn routes(_: &mut Router) {}

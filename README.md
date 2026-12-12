@@ -40,11 +40,11 @@ in another terminal to process verification and reset emails.
 
 ## Develop and verify
 
-Laravel for Rust is locked to 0.2.0 in `Cargo.lock`. Use the corresponding
+Laravel for Rust is locked to 0.3.0 in `Cargo.lock`. Use the corresponding
 framework documentation for routing, policies, validation, Inertia, storage,
 database migrations, and tests. Run
 `sh .agents/skills/writing-laravel-rust-apps/scripts/docs-path.sh` to locate the
-bundled guides. [Laravel for Rust 0.2.0 documentation](https://docs.rs/crate/laravel-rust/0.2.0/source/docs/)
+bundled guides. [Laravel for Rust 0.3.0 documentation](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/)
 
 ```bash
 cargo fmt --check
@@ -61,7 +61,7 @@ SaliksikHub uses Laravel for Rust's session guard and `model::Users<User>`,
 `Passwords<User>` for reset links, and `EmailVerification<User>` for signed
 verification links. Account routes run in the framework's web middleware group.
 SaliksikHub adds its authenticator challenge between `Auth::validate` and
-`Auth::login`. [Authentication](https://docs.rs/crate/laravel-rust/0.2.0/source/docs/authentication.md) · [Password reset](https://docs.rs/crate/laravel-rust/0.2.0/source/docs/passwords.md) · [Email verification](https://docs.rs/crate/laravel-rust/0.2.0/source/docs/verification.md)
+`Auth::login`. [Authentication](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/authentication.md) · [Password reset](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/passwords.md) · [Email verification](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/verification.md)
 
 ## Transfer legacy data
 

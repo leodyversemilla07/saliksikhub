@@ -1,4 +1,4 @@
-use laravel::db::{self, AnyTransaction};
+use laravel::db::{self, Transaction};
 use laravel::str::Str;
 
 const EXPERTISES: [&str; 36] = [
@@ -12,7 +12,7 @@ const EXPERTISES: [&str; 36] = [
     "Finance", "Entrepreneurship",
 ];
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema().alter("users", |table| {
         table.string("avatar").nullable();
         table.boolean("email_notification_enabled").default(true);
