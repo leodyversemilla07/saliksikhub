@@ -973,6 +973,257 @@ async fn first_release_can_use_an_imported_draft_without_opening_restricted_acce
 }
 
 #[laravel::test]
+async fn a_first_release_can_be_canceled_and_released_when_due(app: Application) -> laravel::Result<()> {
+    use app::http::handlers::publication_versions::lifecycle::release_due;
+    use laravel::db::col;
+    use laravel::storage;
+    use laravel::time::Timestamp;
+
+    app.travel_to("2026-12-12T23:59:00Z".parse::<Timestamp>()?);
+    let _disk = storage::fake("local")?;
+    storage::disk("local")?
+        .put("manuscripts/approved.pdf", "%PDF-1.4\n%%EOF")
+        .await?;
+    let journal = journal("primary").await?;
+    let editor = cms_editor(journal).await?;
+    let author = User::factory().create().await?;
+    let id = db::table("manuscripts")
+        .insert_get_id(values! {
+            journal_id: journal, user_id: author.id, title: "Scheduled research", slug: "scheduled-research",
+            abstract: "Scheduled abstract", authors: "A. Santos", keywords: "research", status: "ready_for_publication",
+            final_pdf_path: "manuscripts/approved.pdf",
+        }, "id").await?;
+    let production = format!("/editor/manuscripts/{id}/prepare-publication");
+    let versions = format!("/editor/manuscripts/{id}/versions");
+    let article = "/manuscripts/scheduled-research";
+    let metadata = [
+        ("doi", "10.1234/scheduled-research"),
+        ("volume", "1"),
+        ("issue", "1"),
+        ("page_range", "1–5"),
+        ("publication_date", "2026-12-13"),
+    ];
+    app.post(&production)
+        .acting_as(&editor)
+        .form(metadata)
+        .await
+        .assert_redirect_to(&production);
+    app.get(&production)
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("scheduled", "2026-12-13");
+    let version: i64 = db::table("publications")
+        .filter(col("manuscript_id").eq(id))
+        .value("id")
+        .await?
+        .unwrap();
+    let schedule = format!("{versions}/{version}/schedule");
+    app.delete(&schedule).acting_as(&author).await.assert_status(403);
+    app.delete(&schedule)
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.get(&production)
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("scheduled", json!(null));
+    app.post(&production)
+        .acting_as(&editor)
+        .form(metadata)
+        .await
+        .assert_redirect_to(&production);
+    app.post(&production)
+        .acting_as(&editor)
+        .form(metadata)
+        .await
+        .assert_invalid(&["publication_date"]);
+    release_due().await?;
+    app.get(article).await.assert_status(404);
+    app.get(format!("{article}/pdf")).await.assert_status(404);
+
+    app.travel_to("2026-12-14T00:01:00Z".parse::<Timestamp>()?);
+    release_due().await?;
+    release_due().await?;
+    app.get(article)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("version", "1.0")
+        .equals("article.publication_date", "2026-12-13")
+        .equals("article.has_pdf", true);
+    app.get(format!("{article}/pdf")).await.assert_ok();
+    app.assert_database_count("publications", 1).await;
+    app.assert_database_count("notifications", 1).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn queued_corrections_preserve_the_live_release_and_retractions_close_public_downloads(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::http::handlers::publication_versions::lifecycle::release_due;
+    use laravel::db::col;
+    use laravel::storage;
+    use laravel::time::Timestamp;
+
+    app.travel_to("2026-12-12T12:00:00Z".parse::<Timestamp>()?);
+    let _disk = storage::fake("local")?;
+    let path = "galleys/original.pdf";
+    storage::disk("local")?.put(path, "%PDF-1.4\n%%EOF").await?;
+    let journal = journal("primary").await?;
+    let editor = cms_editor(journal).await?;
+    let author = User::factory().create().await?;
+    let id = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                journal_id: journal, user_id: author.id, title: "Original article", slug: "retraction-example",
+                abstract: "Original abstract", authors: "A. Santos", keywords: "research", status: "published",
+            },
+            "id",
+        )
+        .await?;
+    let active = db::table("publications")
+        .insert_get_id(
+            values! {
+                manuscript_id: id, title: "Original article", status: "published", version_stage: "published",
+            },
+            "id",
+        )
+        .await?;
+    db::table("manuscripts")
+        .filter(col("id").eq(id))
+        .update(values! { current_publication_id: active })
+        .await?;
+    db::table("galleys").insert(values! {
+        publication_id: active, label: "Article PDF", file_path: path, mime_type: "application/pdf", is_approved: true,
+    }).await?;
+    let versions = format!("/editor/manuscripts/{id}/versions");
+    let correction = [
+        ("title", "Corrected article"),
+        ("summary", "Corrected abstract"),
+        ("keywords", "research"),
+    ];
+    let draft = db::table("publications").filter(col("manuscript_id").eq(id) & col("status").eq("draft"));
+    let article = "/manuscripts/retraction-example";
+    app.post(&versions)
+        .acting_as(&editor)
+        .form(correction)
+        .await
+        .assert_redirect_to(&versions);
+    let first: i64 = draft.value("id").await?.unwrap();
+    let schedule = format!("{versions}/{first}/schedule");
+    app.post(&schedule)
+        .acting_as(&editor)
+        .form([("date_published", "2026-12-12")])
+        .await
+        .assert_invalid(&["date_published"]);
+    app.post(&schedule)
+        .acting_as(&editor)
+        .form([("date_published", "2026-12-13")])
+        .await
+        .assert_redirect_to(&versions);
+    app.post(format!("{versions}/{first}/publish"))
+        .acting_as(&editor)
+        .await
+        .assert_status(409);
+    release_due().await?;
+    app.get(article)
+        .await
+        .assert_inertia()
+        .equals("version", "1.0")
+        .equals("article.title", "Original article");
+
+    app.travel_to("2026-12-13T00:01:00Z".parse::<Timestamp>()?);
+    release_due().await?;
+    let file: i64 = db::table("galleys")
+        .filter(col("publication_id").eq(first))
+        .value("id")
+        .await?
+        .unwrap();
+    let canonical = format!("{article}/pdf");
+    let direct = format!("{article}/galleys/{file}");
+    let legacy = format!("/galleys/{file}/download");
+    app.get(article)
+        .await
+        .assert_inertia()
+        .equals("version", "1.1")
+        .equals("article.title", "Corrected article");
+    app.get(&direct).await.assert_ok();
+    app.post(format!("{versions}/{active}/retract"))
+        .acting_as(&editor)
+        .form([("reason", "The first version used incorrect data.")])
+        .await
+        .assert_redirect_to(&versions);
+    app.get(&canonical).await.assert_ok();
+    app.post(&versions)
+        .acting_as(&editor)
+        .form(correction)
+        .await
+        .assert_redirect_to(&versions);
+    let later: i64 = draft.value("id").await?.unwrap();
+    app.post(format!("{versions}/{later}/schedule"))
+        .acting_as(&editor)
+        .form([("date_published", "2026-12-14")])
+        .await
+        .assert_redirect_to(&versions);
+
+    let retract = format!("{versions}/{first}/retract");
+    let reason = "The results could not be reproduced.";
+    app.post(&retract)
+        .acting_as(&author)
+        .form([("reason", reason)])
+        .await
+        .assert_status(403);
+    app.post(&retract)
+        .acting_as(&editor)
+        .form([("reason", "")])
+        .await
+        .assert_invalid(&["reason"]);
+    app.post(&retract)
+        .acting_as(&editor)
+        .form([("reason", reason)])
+        .await
+        .assert_redirect_to(&versions);
+    app.post(&retract)
+        .acting_as(&editor)
+        .form([("reason", "Different explanation")])
+        .await
+        .assert_status(409);
+    app.assert_database_has(
+        "publications",
+        json!({ "id": later, "status": "draft", "date_published": null }),
+    )
+    .await;
+    app.travel_to("2026-12-14T00:01:00Z".parse::<Timestamp>()?);
+    release_due().await?;
+    app.get(article)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("version", "1.1")
+        .equals("article.title", "Corrected article")
+        .equals("article.abstract", "")
+        .equals("retraction.reason", reason)
+        .equals("retraction.date", "2026-12-13")
+        .equals("article.has_pdf", false);
+    app.get(&canonical).await.assert_status(404);
+    app.get(&direct).await.assert_status(404);
+    app.get(&legacy).await.assert_status(404);
+    app.get("/search?q=research")
+        .await
+        .assert_inertia()
+        .equals("articles", json!([]));
+    app.get("/sitemap.xml").await.assert_dont_see(article);
+    app.get(format!("{versions}/{first}/galleys/{file}"))
+        .acting_as(&editor)
+        .await
+        .assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_revision_preserves_history_and_returns_the_manuscript_to_submission(
     app: Application,
 ) -> laravel::Result<()> {

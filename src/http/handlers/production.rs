@@ -6,7 +6,8 @@ use laravel::storage::{self, FileResponse};
 use laravel::time::civil::Date;
 use serde::Serialize;
 
-use super::{editorial, journals, notifications, publication_versions, submissions};
+use super::publication_versions::lifecycle;
+use super::{editorial, journals, notifications, submissions};
 use crate::models::User;
 
 #[laravel::input]
@@ -40,9 +41,14 @@ struct Proof {
 pub async fn show(user: Authenticated<User>, Params(id): Params<i64>, request: Request) -> laravel::Result<Page> {
     let journal = editorial::editing_journal(&user, &request).await?;
     let manuscript = editorial::manuscript(journal.id, id).await?;
+    let current = target(journal.id, id)
+        .filter(col("status").eq("ready_for_publication") & col("current_publication_id").is_not_null())
+        .value::<i64>("current_publication_id")
+        .await?;
+    let scheduled = lifecycle::first_release_date(id, current).await?;
     Ok(inertia::render(
         "Production",
-        props! { journal => journal, manuscript => manuscript },
+        props! { journal => journal, manuscript => manuscript, scheduled => scheduled, today => laravel::now().date() },
     ))
 }
 
@@ -189,26 +195,24 @@ pub async fn publish(
     if doi_exists {
         laravel::validation::invalid!(doi => "This DOI is already assigned to a manuscript.");
     }
-    let now = laravel::now().timestamp();
     db::transaction(async |_| {
-        let changed = target(journal.id, id)
-            .filter(col("status").eq("ready_for_publication") & col("final_pdf_path").is_not_null())
-            .update(values! {
-                status: "published", doi: &form.doi, volume: &form.volume, issue: &form.issue,
-                page_range: &form.page_range, publication_date: form.publication_date,
-                published_at: now, updated_at: now,
-            })
-            .await?;
-        require_transition(changed)?;
-        publication_versions::record_initial(journal.id, id).await?;
-        notifications::to_author(
-            journal.id,
-            id,
-            "publication",
-            "Manuscript published",
-            "Publication is complete for",
-        )
-        .await
+        let ready = target(journal.id, id)
+            .filter(col("status").eq("ready_for_publication") & col("final_pdf_path").is_not_null());
+        let (current, proof): (Option<i64>, Option<String>) = ready.clone()
+            .select(["current_publication_id", "final_pdf_path"]).lock_for_update().first().await?.or_abort(409)?;
+        if lifecycle::first_release_date(id, current).await?.is_some() {
+            laravel::validation::invalid!(publication_date => "Cancel the existing schedule before changing the release date.");
+        }
+        let now = laravel::now();
+        ready.clone().update(values! {
+            doi: &form.doi, volume: &form.volume, issue: &form.issue, page_range: &form.page_range,
+            publication_date: form.publication_date, updated_at: now.timestamp(),
+        }).await?;
+        if form.publication_date > now.date() {
+            let version = lifecycle::initial_draft(ready, id, current, proof).await?;
+            return lifecycle::schedule_initial(id, version, form.publication_date).await;
+        }
+        lifecycle::release_initial(journal.id, id, form.publication_date).await
     })
     .await?;
     Ok(editor_redirect(id))

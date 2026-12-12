@@ -117,6 +117,18 @@ pub fn routes(route: &mut Router) {
                 "/editor/manuscripts/{id}/versions/{version}/publish",
                 publication_versions::publish,
             );
+            route.post(
+                "/editor/manuscripts/{id}/versions/{version}/schedule",
+                publication_versions::lifecycle::schedule,
+            );
+            route.delete(
+                "/editor/manuscripts/{id}/versions/{version}/schedule",
+                publication_versions::lifecycle::cancel,
+            );
+            route.post(
+                "/editor/manuscripts/{id}/versions/{version}/retract",
+                publication_versions::lifecycle::retract,
+            );
             route
                 .post("/editor/manuscripts/{id}/versions/{version}/galleys", galleys::store)
                 .middleware(LimitUploads::megabytes(21));

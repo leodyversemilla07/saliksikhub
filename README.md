@@ -11,12 +11,13 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - Journal websites with articles, issues, archives, search, announcements, CMS
   pages, navigation, branding, and structured article metadata
 - Submission, screening, peer review, revisions, editorial decisions,
-  copyediting, proof approval, publication history, and correction drafts
+  copyediting, proof approval, versioned PDF galleys, correction drafts,
+  scheduled releases, and public retraction notices
 - Administration for institutions, journals, issues, and journal memberships
 
-Scheduled releases, retraction management, galleys, DOI registration, indexing
-exports, usage reports, payments, subscriptions, and the production data
-transfer remain part of the migration.
+Additional galley formats, DOI registration, indexing exports, usage reports,
+payments, subscriptions, and the production data transfer remain part of the
+migration.
 
 ## Run locally
 
@@ -37,6 +38,11 @@ cargo run -- serve --host 127.0.0.1 --port 3000
 Open [first-run setup](http://127.0.0.1:3000/install) to create the initial
 administrator and journal. With the database queue, run `cargo run -- queue:work`
 in another terminal to process verification and reset emails.
+
+Run `cargo run -- schedule:work` in development to release scheduled versions.
+In a self-hosted deployment, run `./saliksikhub schedule:run` every minute from
+the deployed app directory. Release dates use UTC. The next run processes
+overdue releases after downtime. [Laravel for Rust scheduler](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/scheduling.md)
 
 ## Develop and verify
 

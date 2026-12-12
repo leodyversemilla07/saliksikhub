@@ -5,8 +5,10 @@ use laravel::time::civil::Date;
 use laravel::validation::ValidRequest;
 use serde::Serialize;
 
-use super::{editorial, galleys, notifications};
+use super::{editorial, galleys};
 use crate::models::User;
+
+pub mod lifecycle;
 
 #[derive(db::FromRow, Serialize)]
 struct Version {
@@ -19,6 +21,8 @@ struct Version {
     summary: Option<String>,
     keywords: Option<String>,
     date_published: Option<Date>,
+    date_retracted: Option<Date>,
+    retraction_reason: Option<String>,
 }
 
 #[derive(db::FromRow)]
@@ -80,17 +84,21 @@ pub async fn index(
             "title",
             "keywords",
             "date_published",
+            "date_retracted",
+            "retraction_reason",
         ])
         .add_select([col("abstract").alias("summary")])
         .for_page(page, 20)
         .get()
         .await?;
     let galleys = galleys::editor_pdfs(entries.iter().map(|version| version.id).collect()).await?;
+    let retracted = is_retracted(id, current).await?;
     Ok(inertia::render(
         "PublicationVersions",
         props! {
             journal => journal, manuscript => item, versions => entries, galleys => galleys,
             currentVersion => current, firstRelease => status == "ready_for_publication",
+            currentRetracted => retracted,
             page => page, lastPage => total.div_ceil(20).max(1),
         },
     ))
@@ -105,18 +113,7 @@ pub async fn prepare_initial(
     let manuscript = publication_workspace(journal.id, id).filter(col("status").eq("ready_for_publication"));
     db::transaction(async |_| {
         let state: PublicationState = manuscript.clone().lock_for_update().first().await?.or_abort(404)?;
-        if state.current_publication_id.is_none() {
-            let now = laravel::now().timestamp();
-            let version = db::table("publications")
-                .insert_get_id(
-                    values! {
-                        manuscript_id: id, final_pdf_path: state.final_pdf_path, created_at: now, updated_at: now,
-                    },
-                    "id",
-                )
-                .await?;
-            manuscript.update(values! { current_publication_id: version }).await?;
-        }
+        lifecycle::initial_draft(manuscript, id, state.current_publication_id, state.final_pdf_path).await?;
         Ok(())
     })
     .await?;
@@ -136,6 +133,9 @@ pub async fn store(
             state = lock_manuscript(journal.id, id).await?;
         }
         let active = state.current_publication_id.or_abort(409)?;
+        if is_retracted(id, Some(active)).await? {
+            return Err(laravel::abort(409));
+        }
         let (access, embargo): (String, Option<Date>) = versions(id)
             .filter(col("id").eq(active) & col("deleted_at").is_null())
             .select(["access_status", "embargo_date"])
@@ -189,39 +189,13 @@ pub async fn publish(
 ) -> laravel::Result<Redirect> {
     let journal = editorial::editing_journal(&user, &request).await?;
     db::transaction(async |_| {
-        lock_manuscript(journal.id, id).await?;
-        let version_row = draft(id, version);
-        let snapshot: Snapshot = version_row
-            .clone()
-            .select(["title", "keywords", "date_published", "final_pdf_path", "pages"])
-            .add_select([col("abstract").alias("summary")])
-            .first()
+        let state = lock_manuscript(journal.id, id).await?;
+        let target = draft(id, version);
+        lifecycle::can_correct(id, state.current_publication_id, target.clone())
             .await?
+            .then_some(())
             .or_abort(409)?;
-        galleys::require_approved(version).await?;
-        let now = laravel::now();
-        version_row
-            .update(values! {
-                status: "published", date_published: now.date(), updated_at: now.timestamp(),
-            })
-            .await?;
-        published_manuscript(journal.id, id)
-            .update(values! {
-                current_publication_id: version,
-                title: snapshot.title.or_abort(409)?, abstract: snapshot.summary.or_abort(409)?,
-                keywords: snapshot.keywords.or_abort(409)?, final_pdf_path: snapshot.final_pdf_path,
-                page_range: snapshot.pages,
-                updated_at: now.timestamp(),
-            })
-            .await?;
-        notifications::to_author(
-            journal.id,
-            id,
-            "publication",
-            "Publication correction published",
-            "An updated version is available for",
-        )
-        .await
+        lifecycle::release_correction(journal.id, id, version, target, laravel::now().date()).await
     })
     .await?;
     Ok(redirect!(index, id))
@@ -340,7 +314,8 @@ pub(super) fn galley_draft(journal: i64, id: i64, version: i64) -> db::Builder {
         & col("publications.status").eq("draft");
     let initial = col("manuscripts.status").eq("ready_for_publication")
         & col("manuscripts.current_publication_id").eq(version)
-        & col("publications.status").is_in(["draft", "queued"]);
+        & (col("publications.status").eq("draft")
+            | (col("publications.status").eq("queued") & col("publications.date_published").is_null()));
     versions(id)
         .filter(col("id").eq(version) & col("deleted_at").is_null())
         .filter(db::exists(
@@ -350,6 +325,18 @@ pub(super) fn galley_draft(journal: i64, id: i64, version: i64) -> db::Builder {
 
 pub(super) fn versions(id: i64) -> db::Builder {
     db::table("publications").filter(col("manuscript_id").eq(id))
+}
+
+async fn is_retracted(id: i64, current: Option<i64>) -> laravel::Result<bool> {
+    match current {
+        Some(version) => {
+            versions(id)
+                .filter(col("id").eq(version) & col("version_stage").eq("retracted") & col("deleted_at").is_null())
+                .exists()
+                .await
+        }
+        None => Ok(false),
+    }
 }
 
 fn ordered(query: db::Builder) -> db::Builder {

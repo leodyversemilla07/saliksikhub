@@ -256,11 +256,17 @@ def link_publications(destination):
             AND NOT EXISTS (SELECT 1 FROM publications p WHERE p.manuscript_id = m.id)
     """).rowcount
     destination.execute("""
-        UPDATE manuscripts AS m SET current_publication_id = (
-            SELECT id FROM publications p WHERE p.manuscript_id = m.id
-            ORDER BY version_major DESC, version_minor DESC, id DESC LIMIT 1
+        UPDATE manuscripts AS m SET current_publication_id = COALESCE(
+            (SELECT id FROM publications p WHERE p.manuscript_id = m.id AND p.deleted_at IS NULL
+                AND (p.status = 'published' OR p.version_stage = 'retracted')
+                ORDER BY version_major DESC, version_minor DESC, id DESC LIMIT 1),
+            m.current_publication_id,
+            (SELECT id FROM publications p WHERE p.manuscript_id = m.id
+                ORDER BY version_major DESC, version_minor DESC, id DESC LIMIT 1)
         )
-        WHERE m.current_publication_id IS NULL AND m.status IN ('published', 'published_online_first')
+        WHERE m.status IN ('published', 'published_online_first')
+            AND (m.current_publication_id IS NULL OR EXISTS (SELECT 1 FROM publications p
+                WHERE p.id = m.current_publication_id AND p.status IN ('draft', 'queued')))
     """)
     destination.execute("""
         UPDATE publications AS p SET final_pdf_path = (
@@ -284,6 +290,11 @@ def link_publications(destination):
             page_range = COALESCE(p.pages, m.page_range), final_pdf_path = p.final_pdf_path
         FROM publications p WHERE m.current_publication_id = p.id
             AND p.status = 'published' AND p.deleted_at IS NULL AND p.version_stage <> 'retracted'
+    """)
+    destination.execute("""
+        UPDATE manuscripts AS m SET title = COALESCE(p.title, m.title)
+        FROM publications p WHERE m.current_publication_id = p.id
+            AND p.deleted_at IS NULL AND p.version_stage = 'retracted'
     """)
     return snapshots
 

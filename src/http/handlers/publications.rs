@@ -39,6 +39,21 @@ struct Article {
     has_pdf: bool,
 }
 
+#[derive(db::FromRow)]
+struct ArticleVersion {
+    version_major: i64,
+    version_minor: i64,
+    version_stage: String,
+    date_retracted: Option<Date>,
+    retraction_reason: Option<String>,
+}
+
+#[derive(Serialize)]
+struct RetractionNotice {
+    date: Option<Date>,
+    reason: Option<String>,
+}
+
 #[laravel::query]
 pub struct ArchiveFilters {
     page: Option<u64>,
@@ -93,7 +108,8 @@ pub async fn issue(Params(slug): Params<String>, request: Request) -> laravel::R
 
 pub async fn article(Params(slug): Params<String>, request: Request) -> laravel::Result<Page> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    let mut article: Article = articles(journal.id)
+    let mut article: Article = catalog_articles(journal.id)
+        .filter(visible_release() | col("current_publication_id").is_in(retracted_publications()))
         .filter(col("slug").eq(&slug))
         .first()
         .await?
@@ -101,17 +117,34 @@ pub async fn article(Params(slug): Params<String>, request: Request) -> laravel:
     let version = if let Some(current) = article.current_publication_id {
         db::table("publications")
             .filter(col("id").eq(current) & col("manuscript_id").eq(article.id))
-            .select(["version_major", "version_minor"])
-            .first::<(i64, i64)>()
+            .select([
+                "version_major",
+                "version_minor",
+                "version_stage",
+                "date_retracted",
+                "retraction_reason",
+            ])
+            .first::<ArticleVersion>()
             .await?
     } else {
         None
     };
-    let galleys = match article.current_publication_id {
-        Some(version) => galleys::reader_galleys(journal.id, &slug, version).await?,
-        None => Vec::new(),
+    let retraction = version
+        .as_ref()
+        .filter(|version| version.version_stage == "retracted")
+        .map(|version| RetractionNotice {
+            date: version.date_retracted,
+            reason: version.retraction_reason.clone(),
+        });
+    let galleys = match (article.current_publication_id, retraction.is_none()) {
+        (Some(version), true) => galleys::reader_galleys(journal.id, &slug, version).await?,
+        _ => Vec::new(),
     };
-    if !galleys.is_empty() {
+    if retraction.is_some() {
+        article.has_pdf = false;
+        article.summary.clear();
+        article.keywords.clear();
+    } else if !galleys.is_empty() {
         article.has_pdf = true;
     } else if article.has_pdf {
         article.has_pdf = readable_articles(journal.id)
@@ -119,15 +152,20 @@ pub async fn article(Params(slug): Params<String>, request: Request) -> laravel:
             .exists()
             .await?;
     }
-    set_article_head(&journal, &article, slug)?;
+    set_article_head(&journal, &article, slug, retraction.is_some())?;
     Ok(inertia::render(
         "Article",
         props! { journal => journal, article => article, galleys => galleys,
-        version => version.map(|(major, minor)| format!("{major}.{minor}")) },
+        version => version.map(|version| format!("{}.{}", version.version_major, version.version_minor)), retraction => retraction },
     ))
 }
 
-fn set_article_head(journal: &journals::Journal, article: &Article, slug: String) -> laravel::Result<()> {
+fn set_article_head(
+    journal: &journals::Journal,
+    article: &Article,
+    slug: String,
+    retracted: bool,
+) -> laravel::Result<()> {
     let url = laravel::url::route(self::article, &slug)?;
     let description: String = article
         .summary
@@ -137,8 +175,13 @@ fn set_article_head(journal: &journals::Journal, article: &Article, slug: String
         .chars()
         .take(300)
         .collect();
+    let title = if retracted {
+        format!("Retracted: {}", article.title)
+    } else {
+        article.title.clone()
+    };
     let mut head = Head::new()
-        .exact_title(format!("{} · {}", article.title, journal.name))
+        .exact_title(format!("{title} · {}", journal.name))
         .canonical_url(&url)
         .og_type(OgType::Article)
         .meta("citation_title", &article.title)
@@ -281,9 +324,16 @@ pub(super) fn issues(journal_id: i64) -> db::Builder {
 }
 
 pub(super) fn articles(journal_id: i64) -> db::Builder {
+    catalog_articles(journal_id).filter(visible_release())
+}
+
+fn visible_release() -> db::Condition {
+    col("current_publication_id").is_null() | col("current_publication_id").is_in(active_publications())
+}
+
+fn catalog_articles(journal_id: i64) -> db::Builder {
     db::table("manuscripts")
         .filter(col("journal_id").eq(journal_id) & col("status").is_in(["published", "published_online_first"]))
-        .filter(col("current_publication_id").is_null() | col("current_publication_id").is_in(active_publications()))
         .select([
             "id",
             "slug",
@@ -305,6 +355,13 @@ fn active_publications() -> db::Builder {
     db::table("publications")
         .filter(col("manuscript_id").eq(col("manuscripts.id")) & col("status").eq("published"))
         .filter(col("deleted_at").is_null() & col("version_stage").ne("retracted"))
+        .select(["id"])
+}
+
+fn retracted_publications() -> db::Builder {
+    db::table("publications")
+        .filter(col("manuscript_id").eq(col("manuscripts.id")) & col("version_stage").eq("retracted"))
+        .filter(col("deleted_at").is_null())
         .select(["id"])
 }
 

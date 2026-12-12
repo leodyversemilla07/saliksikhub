@@ -186,12 +186,12 @@ class LegacyImportTest(unittest.TestCase):
                 ALTER TABLE manuscripts ADD COLUMN current_publication_id INTEGER;
                 CREATE TABLE publications (
                     id INTEGER PRIMARY KEY, manuscript_id INTEGER, version_major INTEGER, version_minor INTEGER,
-                    version_stage TEXT, status TEXT, access_status TEXT, title TEXT, keywords TEXT
+                    version_stage TEXT, status TEXT, access_status TEXT, title TEXT, keywords TEXT, date_published TEXT
                 );
                 INSERT INTO publications VALUES
-                    (53, 23, 1, 0, 'published', 'published', 'open', 'Original title', '["original"]'),
-                    (54, 23, 1, 1, 'corrected', 'published', 'subscription', 'Corrected title', '["new","terms"]'),
-                    (55, 23, 1, 2, 'corrected', 'draft', 'subscription', 'Unpublished draft', NULL);
+                    (53, 23, 1, 0, 'published', 'published', 'open', 'Original title', '["original"]', '2023-09-01'),
+                    (54, 23, 1, 1, 'corrected', 'published', 'subscription', 'Corrected title', '["new","terms"]', '2023-10-01'),
+                    (55, 23, 1, 2, 'corrected', 'queued', 'subscription', 'Unpublished correction', NULL, '2099-01-01');
                 CREATE TABLE galleys (
                     id INTEGER PRIMARY KEY, publication_id INTEGER, label TEXT, locale TEXT, mime_type TEXT,
                     file_path TEXT, remote_url TEXT, is_approved INTEGER, sequence INTEGER,
@@ -204,7 +204,7 @@ class LegacyImportTest(unittest.TestCase):
                     (75, 54, 'Remote PDF', 'en', 'application/pdf', '', 'https://journal.test/paper.pdf', 1, 2, 0, NULL, NULL),
                     (76, 55, 'Draft PDF', 'fil', 'application/pdf', 'galleys/23/55/draft.pdf', NULL, 0, 1,
                         0, NULL, '2023-12-01 12:00:00');
-                UPDATE manuscripts SET current_publication_id = 54;
+                UPDATE manuscripts SET current_publication_id = 55;
             """)
         files = {"galleys/23/53/article.pdf": b"%PDF-1.7\nOriginal", "galleys/23/54/article.html": b"<p>Article</p>"}
         for key, contents in files.items():
@@ -226,6 +226,9 @@ class LegacyImportTest(unittest.TestCase):
                 (54, "subscription", "manuscripts/final.pdf"),
                 (55, "subscription", None),
             ], bundle.execute("SELECT id, access_status, final_pdf_path FROM publications ORDER BY id").fetchall())
+            self.assertEqual(("queued", "2099-01-01"), bundle.execute(
+                "SELECT status, date_published FROM publications WHERE id = 55"
+            ).fetchone())
             self.assertEqual([
                 (73, 53, "en", 1, None, 18, "2023-12-01T04:00:00+00:00", None),
                 (74, 54, "en", 1, None, 0, None, None),

@@ -18,6 +18,8 @@ type Version = Metadata & {
     version_stage: string;
     status: string;
     date_published: string | null;
+    date_retracted: string | null;
+    retraction_reason: string | null;
 };
 
 type Galley = {
@@ -35,6 +37,7 @@ export default function PublicationVersions({
     galleys,
     currentVersion,
     firstRelease,
+    currentRetracted,
     page,
     lastPage,
 }: {
@@ -44,6 +47,7 @@ export default function PublicationVersions({
     galleys: Galley[];
     currentVersion: number | null;
     firstRelease: boolean;
+    currentRetracted: boolean;
     page: number;
     lastPage: number;
 }) {
@@ -62,31 +66,32 @@ export default function PublicationVersions({
                     <h1 className="font-serif text-4xl">Publication versions</h1>
                     <p className="mt-2 text-muted-foreground">{manuscript.title}</p>
                 </div>
-                {firstRelease ? (
-                    currentVersion === null && (
-                        <Form action={`${versionsUrl}/initial`} method="post">
-                            {({ processing }) => (
-                                <Button type="submit" disabled={processing}>
-                                    Prepare first version
-                                </Button>
-                            )}
-                        </Form>
-                    )
-                ) : (
-                    <Card>
-                        <CardHeader>
-                            <CardTitle>Draft a correction</CardTitle>
-                        </CardHeader>
-                        <CardContent>
-                            <MetadataForm url={versionsUrl} data={manuscript} />
-                        </CardContent>
-                    </Card>
-                )}
+                {firstRelease
+                    ? currentVersion === null && (
+                          <Form action={`${versionsUrl}/initial`} method="post">
+                              {({ processing }) => (
+                                  <Button type="submit" disabled={processing}>
+                                      Prepare first version
+                                  </Button>
+                              )}
+                          </Form>
+                      )
+                    : !currentRetracted && (
+                          <Card>
+                              <CardHeader>
+                                  <CardTitle>Draft a correction</CardTitle>
+                              </CardHeader>
+                              <CardContent>
+                                  <MetadataForm url={versionsUrl} data={manuscript} />
+                              </CardContent>
+                          </Card>
+                      )}
                 {versions.map((version) => {
                     const versionUrl = `${versionsUrl}/${version.id}`;
                     const files = galleys.filter((galley) => galley.publication_id === version.id);
+                    const scheduled = version.status === 'queued' && version.date_published !== null;
                     const draft = firstRelease
-                        ? currentVersion === version.id && ['draft', 'queued'].includes(version.status)
+                        ? currentVersion === version.id && !scheduled && ['draft', 'queued'].includes(version.status)
                         : version.status === 'draft';
                     const pending = files.some((galley) => !galley.is_approved);
                     return (
@@ -100,14 +105,18 @@ export default function PublicationVersions({
                                         {version.version_stage.replaceAll('_', ' ')}
                                     </Badge>
                                     <Badge variant="outline" className="capitalize">
-                                        {version.status}
+                                        {scheduled ? 'Scheduled' : version.status}
                                     </Badge>
                                     {currentVersion === version.id && (
                                         <Badge>{firstRelease ? 'First release' : 'Current'}</Badge>
                                     )}
                                 </div>
                                 {version.date_published && (
-                                    <p className="text-sm text-muted-foreground">{version.date_published}</p>
+                                    <p className="text-sm text-muted-foreground">
+                                        {scheduled
+                                            ? `Release on ${version.date_published} (UTC)`
+                                            : version.date_published}
+                                    </p>
                                 )}
                             </CardHeader>
                             <CardContent className="grid gap-4">
@@ -129,7 +138,16 @@ export default function PublicationVersions({
                                         Approve or remove pending PDFs before publishing.
                                     </p>
                                 )}
-                                {draft && !firstRelease && (
+                                {scheduled && (
+                                    <Form action={`${versionUrl}/schedule`} method="delete">
+                                        {({ processing }) => (
+                                            <Button type="submit" variant="outline" disabled={processing}>
+                                                Cancel scheduled release
+                                            </Button>
+                                        )}
+                                    </Form>
+                                )}
+                                {draft && !firstRelease && !currentRetracted && (
                                     <Form
                                         action={`${versionUrl}/publish`}
                                         method="post"
@@ -153,6 +171,18 @@ export default function PublicationVersions({
                                         )}
                                     </Form>
                                 )}
+                                {draft && !firstRelease && !currentRetracted && (
+                                    <ScheduleForm url={versionUrl} disabled={pending} />
+                                )}
+                                {version.status === 'published' && version.version_stage !== 'retracted' && (
+                                    <RetractionForm url={versionUrl} current={currentVersion === version.id} />
+                                )}
+                                {version.version_stage === 'retracted' && (
+                                    <p className="whitespace-pre-wrap text-sm">
+                                        {version.date_retracted && `Retracted on ${version.date_retracted}. `}
+                                        {version.retraction_reason}
+                                    </p>
+                                )}
                             </CardContent>
                         </Card>
                     );
@@ -160,6 +190,75 @@ export default function PublicationVersions({
                 <PageNavigation page={page} lastPage={lastPage} url={(number) => `${versionsUrl}?page=${number}`} />
             </div>
         </JournalLayout>
+    );
+}
+
+function ScheduleForm({ url, disabled }: { url: string; disabled: boolean }) {
+    return (
+        <Form
+            action={`${url}/schedule`}
+            method="post"
+            errorBag={`${url}/schedule`}
+            className="grid gap-2 border-t pt-4"
+        >
+            {({ errors, processing }) => (
+                <>
+                    <AccountField
+                        name="date_published"
+                        label="Release date (UTC)"
+                        type="date"
+                        required
+                        error={errors.date_published}
+                    />
+                    {errors.galleys && (
+                        <p className="text-sm text-destructive" role="alert">
+                            {errors.galleys}
+                        </p>
+                    )}
+                    <Button type="submit" variant="outline" className="w-fit" disabled={processing || disabled}>
+                        Schedule release
+                    </Button>
+                </>
+            )}
+        </Form>
+    );
+}
+
+function RetractionForm({ url, current }: { url: string; current: boolean }) {
+    return (
+        <details className="border-t pt-4">
+            <summary className="w-fit cursor-pointer text-sm font-medium">Retract this version</summary>
+            <Form action={`${url}/retract`} method="post" errorBag={`${url}/retract`} className="mt-3 grid gap-3">
+                {({ errors, processing }) => (
+                    <>
+                        {current && (
+                            <p className="text-sm text-muted-foreground">
+                                The article URL will show a public retraction notice and downloads will close.
+                            </p>
+                        )}
+                        <label className="grid gap-2 text-sm">
+                            Retraction reason
+                            <textarea
+                                name="reason"
+                                required
+                                maxLength={5000}
+                                rows={3}
+                                aria-invalid={!!errors.reason}
+                                className="rounded-md border bg-background px-3 py-2"
+                            />
+                        </label>
+                        {errors.reason && (
+                            <p className="text-sm text-destructive" role="alert">
+                                {errors.reason}
+                            </p>
+                        )}
+                        <Button type="submit" variant="destructive" className="w-fit" disabled={processing}>
+                            Confirm retraction
+                        </Button>
+                    </>
+                )}
+            </Form>
+        </details>
     );
 }
 

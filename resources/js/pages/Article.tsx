@@ -7,11 +7,13 @@ export default function ArticlePage({
     article,
     version,
     galleys,
+    retraction,
 }: {
     journal: Journal;
     article: Article;
     version: string | null;
     galleys: { id: number; label: string; locale: string }[];
+    retraction: { date: string | null; reason: string | null } | null;
 }) {
     const articleUrl = article.slug && `/manuscripts/${encodeURIComponent(article.slug)}`;
     return (
@@ -55,13 +57,32 @@ export default function ArticlePage({
                         )}
                     </div>
                 )}
-                <h2 className="mb-3 mt-8 font-serif text-3xl">Abstract</h2>
-                <p className="whitespace-pre-wrap">{article.abstract}</p>
-                {article.keywords && (
-                    <p className="mt-6">
-                        <strong>Keywords </strong>
-                        {article.keywords}
-                    </p>
+                {retraction ? (
+                    <section
+                        className="mt-8 rounded-lg border border-destructive/40 p-5"
+                        aria-labelledby="retraction-heading"
+                    >
+                        <h2 id="retraction-heading" className="font-serif text-3xl">
+                            Retraction notice
+                        </h2>
+                        <p className="mt-2 font-medium">
+                            {retraction.date
+                                ? `This article was retracted on ${retraction.date}.`
+                                : 'This article has been retracted.'}
+                        </p>
+                        {retraction.reason && <p className="mt-3 whitespace-pre-wrap">{retraction.reason}</p>}
+                    </section>
+                ) : (
+                    <>
+                        <h2 className="mb-3 mt-8 font-serif text-3xl">Abstract</h2>
+                        <p className="whitespace-pre-wrap">{article.abstract}</p>
+                        {article.keywords && (
+                            <p className="mt-6">
+                                <strong>Keywords </strong>
+                                {article.keywords}
+                            </p>
+                        )}
+                    </>
                 )}
             </article>
         </JournalLayout>
