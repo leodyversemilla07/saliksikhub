@@ -4,8 +4,8 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, cms_admin, decisions, editorial,
-    install, issues, journals, member_admin, menus, notifications, production, publications, reviews, search_index,
-    session, submissions, themes,
+    install, issues, journals, member_admin, menus, notifications, production, publication_versions, publications,
+    reviews, search_index, session, submissions, themes,
 };
 
 use super::account;
@@ -103,6 +103,16 @@ pub fn routes(route: &mut Router) {
                 .middleware(LimitUploads::megabytes(21));
             route.get("/editor/manuscripts/{id}/prepare-publication", production::show);
             route.post("/editor/manuscripts/{id}/prepare-publication", production::publish);
+            route.get("/editor/manuscripts/{id}/versions", publication_versions::index);
+            route.post("/editor/manuscripts/{id}/versions", publication_versions::store);
+            route.put(
+                "/editor/manuscripts/{id}/versions/{version}",
+                publication_versions::update,
+            );
+            route.post(
+                "/editor/manuscripts/{id}/versions/{version}/publish",
+                publication_versions::publish,
+            );
             route.get("/editor/manuscripts/{id}/decision", decisions::show);
             route.post("/editor/manuscripts/{id}/decision", decisions::store);
             route.get("/editor/manuscripts/{id}/decisions", decisions::show);

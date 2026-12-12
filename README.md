@@ -11,12 +11,12 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - Journal websites with articles, issues, archives, search, announcements, CMS
   pages, navigation, branding, and structured article metadata
 - Submission, screening, peer review, revisions, editorial decisions,
-  copyediting, proof approval, and publication
+  copyediting, proof approval, publication history, and correction drafts
 - Administration for institutions, journals, issues, and journal memberships
 
-Publication versions and galleys, DOI registration, indexing exports, usage
-reports, payments, subscriptions, and the production data transfer remain
-part of the migration.
+Scheduled releases, retraction management, galleys, DOI registration, indexing
+exports, usage reports, payments, subscriptions, and the production data
+transfer remain part of the migration.
 
 ## Run locally
 
@@ -68,7 +68,10 @@ SaliksikHub adds its authenticator challenge between `Auth::validate` and
 The importer reads a consistent legacy SQLite snapshot and the matching file
 backup. It preserves record IDs and bcrypt passwords for ported features,
 checks foreign keys and file references, and reports data that still needs a
-migration. Python 3.10 or newer is required for the importer.
+migration. It transfers publication history and keeps historical metadata and
+access status. The legacy manuscript PDF is assigned to its active publication
+when the version has no separate file. Python 3.10 or newer is required for the
+importer.
 
 Create a fresh SQLite template with the Rust migrations and run the rehearsal:
 

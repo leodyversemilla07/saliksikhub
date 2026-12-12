@@ -6,7 +6,7 @@ use laravel::storage::{self, FileResponse};
 use laravel::time::civil::Date;
 use serde::Serialize;
 
-use super::{editorial, journals, notifications, submissions};
+use super::{editorial, journals, notifications, publication_versions, submissions};
 use crate::models::User;
 
 #[laravel::input]
@@ -200,6 +200,7 @@ pub async fn publish(
             })
             .await?;
         require_transition(changed)?;
+        publication_versions::record_initial(journal.id, id).await?;
         notifications::to_author(
             journal.id,
             id,

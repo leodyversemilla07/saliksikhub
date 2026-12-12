@@ -51,6 +51,11 @@ export default function EditorialManuscript({
                     <Link className={buttonVariants({ variant: 'outline' })} href={`${url}/decisions`}>
                         Editorial decisions
                     </Link>
+                    {['published', 'published_online_first'].includes(manuscript.status) && (
+                        <Link className={buttonVariants({ variant: 'outline' })} href={`${url}/versions`}>
+                            Publication versions
+                        </Link>
+                    )}
                     {[
                         'accepted',
                         'in_copyediting',

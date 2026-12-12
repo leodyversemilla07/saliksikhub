@@ -2,7 +2,15 @@ import { Authors, type Article } from '@/components/publications';
 import { buttonVariants } from '@/components/ui/button';
 import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
 
-export default function ArticlePage({ journal, article }: { journal: Journal; article: Article }) {
+export default function ArticlePage({
+    journal,
+    article,
+    version,
+}: {
+    journal: Journal;
+    article: Article;
+    version: string | null;
+}) {
     return (
         <JournalLayout journal={journal} title={article.title}>
             <article className="max-w-3xl">
@@ -13,6 +21,7 @@ export default function ArticlePage({ journal, article }: { journal: Journal; ar
                 {article.publication_date && (
                     <p className="mt-2 text-sm text-muted-foreground">{article.publication_date}</p>
                 )}
+                {version && <p className="mt-2 text-sm text-muted-foreground">Version {version}</p>}
                 {article.doi && (
                     <p className="mt-3">
                         <a

@@ -24,6 +24,8 @@ struct Issue {
 #[derive(db::FromRow, Serialize)]
 struct Article {
     id: i64,
+    #[serde(skip)]
+    current_publication_id: Option<i64>,
     slug: Option<String>,
     title: String,
     authors: String,
@@ -90,15 +92,30 @@ pub async fn issue(Params(slug): Params<String>, request: Request) -> laravel::R
 
 pub async fn article(Params(slug): Params<String>, request: Request) -> laravel::Result<Page> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    let article: Article = articles(journal.id)
+    let mut article: Article = articles(journal.id)
         .filter(col("slug").eq(&slug))
         .first()
         .await?
         .or_abort(404)?;
+    let version = if let Some(current) = article.current_publication_id {
+        db::table("publications")
+            .filter(col("id").eq(current) & col("manuscript_id").eq(article.id))
+            .select(["version_major", "version_minor"])
+            .first::<(i64, i64)>()
+            .await?
+    } else {
+        None
+    };
+    if article.has_pdf {
+        article.has_pdf = readable_articles(journal.id)
+            .filter(col("id").eq(article.id))
+            .exists()
+            .await?;
+    }
     set_article_head(&journal, &article, slug)?;
     Ok(inertia::render(
         "Article",
-        props! { journal => journal, article => article },
+        props! { journal => journal, article => article, version => version.map(|(major, minor)| format!("{major}.{minor}")) },
     ))
 }
 
@@ -164,7 +181,7 @@ fn set_article_head(journal: &journals::Journal, article: &Article, slug: String
 
 pub async fn pdf(Params(slug): Params<String>, request: Request) -> laravel::Result<FileResponse> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    let path = articles(journal.id)
+    let path = readable_articles(journal.id)
         .filter(col("slug").eq(slug) & col("final_pdf_path").is_not_null())
         .value::<String>("final_pdf_path")
         .await?
@@ -242,6 +259,7 @@ pub(super) fn issues(journal_id: i64) -> db::Builder {
 pub(super) fn articles(journal_id: i64) -> db::Builder {
     db::table("manuscripts")
         .filter(col("journal_id").eq(journal_id) & col("status").is_in(["published", "published_online_first"]))
+        .filter(col("current_publication_id").is_null() | col("current_publication_id").is_in(active_publications()))
         .select([
             "id",
             "slug",
@@ -251,11 +269,27 @@ pub(super) fn articles(journal_id: i64) -> db::Builder {
             "publication_date",
             "doi",
             "page_range",
+            "current_publication_id",
         ])
         .add_select([
             col("abstract").alias("summary"),
             db::raw!("final_pdf_path IS NOT NULL").alias("has_pdf"),
         ])
+}
+
+fn active_publications() -> db::Builder {
+    db::table("publications")
+        .filter(col("manuscript_id").eq(col("manuscripts.id")) & col("status").eq("published"))
+        .filter(col("deleted_at").is_null() & col("version_stage").ne("retracted"))
+        .select(["id"])
+}
+
+fn readable_articles(journal: i64) -> db::Builder {
+    let open = active_publications().filter(
+        col("access_status").eq("open")
+            | (col("access_status").eq("embargo") & col("embargo_date").le(laravel::now().date())),
+    );
+    articles(journal).filter(col("current_publication_id").is_null() | col("current_publication_id").is_in(open))
 }
 
 fn page_number(page: Option<u64>) -> u64 {

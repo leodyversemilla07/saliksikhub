@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 TABLES = (
     "institutions", "journals", "users", "platform_settings", "journal_user",
     "journal_pages", "journal_page_sections", "journal_menus", "announcements",
-    "issues", "manuscripts", "reviews", "editorial_decisions", "manuscript_revisions",
+    "issues", "manuscripts", "publications", "reviews", "editorial_decisions", "manuscript_revisions",
     "notifications", "expertises", "expertise_user",
 )
 RUNTIME_TABLES = {
@@ -132,6 +132,10 @@ def adapt_row(table, row, destination_columns, legacy_zone, uploads):
             result["avatar"] = avatar
     elif table == "platform_settings":
         result["id"] = 1
+    elif table == "publications" and (keywords := row.get("keywords")) and keywords.startswith("["):
+        terms = json.loads(keywords)
+        if isinstance(terms, list) and all(isinstance(term, str) for term in terms):
+            result["keywords"] = ", ".join(terms)
 
     for column, value in result.items():
         if value is not None and destination_columns[column].lower() == "datetime":
@@ -152,6 +156,7 @@ def adapt_row(table, row, destination_columns, legacy_zone, uploads):
     for column in {
         "issues": ("cover_image",),
         "manuscripts": ("manuscript_path", "final_pdf_path"),
+        "publications": ("cover_image", "final_pdf_path"),
         "manuscript_revisions": ("manuscript_path",),
         "reviews": ("annotated_file_path",),
         "editorial_decisions": ("decision_file_path",),
@@ -226,6 +231,49 @@ def import_fortify_credentials(source, destination, legacy_zone, converter):
     return len(converted), unconfirmed
 
 
+def link_publications(destination):
+    invalid = destination.execute("""
+        SELECT m.id FROM manuscripts m LEFT JOIN publications p
+            ON p.id = m.current_publication_id AND p.manuscript_id = m.id
+        WHERE m.current_publication_id IS NOT NULL AND p.id IS NULL LIMIT 1
+    """).fetchone()
+    if invalid:
+        raise ImportFailure(f"manuscripts row {invalid[0]}: current publication belongs to a different or missing manuscript")
+    snapshots = destination.execute("""
+        INSERT INTO publications (
+            manuscript_id, version_stage, status, title, abstract, keywords, date_published,
+            pages, final_pdf_path, created_at, updated_at
+        )
+        SELECT id, 'published', 'published', title, abstract, keywords, publication_date,
+            page_range, final_pdf_path, COALESCE(published_at, created_at), updated_at
+        FROM manuscripts m WHERE status IN ('published', 'published_online_first')
+            AND NOT EXISTS (SELECT 1 FROM publications p WHERE p.manuscript_id = m.id)
+    """).rowcount
+    destination.execute("""
+        UPDATE manuscripts AS m SET current_publication_id = (
+            SELECT id FROM publications p WHERE p.manuscript_id = m.id
+            ORDER BY version_major DESC, version_minor DESC, id DESC LIMIT 1
+        )
+        WHERE m.current_publication_id IS NULL AND m.status IN ('published', 'published_online_first')
+    """)
+    destination.execute("""
+        UPDATE publications AS p SET final_pdf_path = (
+            SELECT final_pdf_path FROM manuscripts m WHERE m.current_publication_id = p.id
+        )
+        WHERE p.final_pdf_path IS NULL AND p.status = 'published'
+            AND p.deleted_at IS NULL AND p.version_stage <> 'retracted'
+            AND EXISTS (SELECT 1 FROM manuscripts m WHERE m.current_publication_id = p.id)
+    """)
+    destination.execute("""
+        UPDATE manuscripts AS m SET title = COALESCE(p.title, m.title),
+            abstract = COALESCE(p.abstract, m.abstract), keywords = COALESCE(p.keywords, m.keywords),
+            page_range = COALESCE(p.pages, m.page_range), final_pdf_path = p.final_pdf_path
+        FROM publications p WHERE m.current_publication_id = p.id
+            AND p.status = 'published' AND p.deleted_at IS NULL AND p.version_stage <> 'retracted'
+    """)
+    return snapshots
+
+
 def import_rows(source, destination, legacy_zone, uploads, converter):
     source_tables = tables(source)
     missing = REQUIRED_SOURCE_TABLES - source_tables
@@ -280,6 +328,7 @@ def import_rows(source, destination, legacy_zone, uploads, converter):
             transferred += 1
         imported[table] = transferred
 
+    snapshots = link_publications(destination)
     confirmed, unconfirmed = import_fortify_credentials(source, destination, legacy_zone, converter)
     imported["user_two_factor"] = confirmed
     if unconfirmed:
@@ -301,6 +350,7 @@ def import_rows(source, destination, legacy_zone, uploads, converter):
             omitted[table] = rows
     return {
         "imported_rows": imported,
+        "publication_snapshots_created": snapshots,
         "unported_tables_or_records": omitted,
         "unported_populated_columns": omitted_columns,
         "files_copied": len(uploads.copied),

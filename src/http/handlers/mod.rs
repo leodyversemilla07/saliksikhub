@@ -15,6 +15,7 @@ pub mod notifications;
 pub mod passwords;
 pub mod production;
 pub mod profile;
+pub mod publication_versions;
 pub mod publications;
 pub mod registration;
 pub mod reviews;

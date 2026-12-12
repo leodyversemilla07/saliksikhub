@@ -657,11 +657,130 @@ async fn accepted_manuscripts_need_the_authors_proof_approval_before_publication
         .assert_ok()
         .assert_inertia()
         .component("Article")
-        .equals("article.has_pdf", true);
+        .equals("article.has_pdf", true)
+        .equals("version", "1.0");
     app.get("/manuscripts/research-article/pdf")
         .await
         .assert_ok()
         .assert_header("content-type", "application/pdf");
+
+    let versions = format!("{edit}/versions");
+    let correction = [
+        ("title", "Corrected article"),
+        ("summary", "Corrected abstract"),
+        ("keywords", "research"),
+    ];
+    app.post(&versions)
+        .acting_as(&another)
+        .form(correction)
+        .await
+        .assert_status(403);
+    app.post(&versions)
+        .acting_as(&editor)
+        .form(correction)
+        .await
+        .assert_redirect_to(&versions);
+    app.get(&versions)
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("PublicationVersions")
+        .equals("versions.0.status", "draft")
+        .equals("versions.1.title", "Research article");
+    app.get("/manuscripts/research-article")
+        .await
+        .assert_inertia()
+        .equals("article.title", "Research article")
+        .equals("version", "1.0");
+    let draft_id: i64 = db::table("publications")
+        .filter(db::col("manuscript_id").eq(id) & db::col("status").eq("draft"))
+        .value("id")
+        .await?
+        .unwrap();
+    db::table("publications")
+        .filter(db::col("id").eq(draft_id))
+        .update(values! { access_status: "embargo", embargo_date: "2099-01-01" })
+        .await?;
+    app.post(format!("{versions}/{draft_id}/publish"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.put(format!("{versions}/{draft_id}"))
+        .acting_as(&editor)
+        .form(correction)
+        .await
+        .assert_status(409);
+    app.get("/manuscripts/research-article")
+        .await
+        .assert_inertia()
+        .equals("article.title", "Corrected article")
+        .equals("article.has_pdf", false)
+        .equals("version", "1.1");
+    app.get("/manuscripts/research-article/pdf").await.assert_status(404);
+    app.assert_database_has(
+        "publications",
+        json!({ "manuscript_id": id, "version_minor": 0, "title": "Research article" }),
+    )
+    .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn first_release_can_use_an_imported_draft_without_opening_restricted_access(
+    app: Application,
+) -> laravel::Result<()> {
+    let journal = journal("primary").await?;
+    let editor = cms_editor(journal).await?;
+    let author = User::factory().create().await?;
+    let manuscript = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                journal_id: journal, user_id: author.id, title: "Approved article", slug: "approved-article",
+                abstract: "Approved abstract", authors: "A. Santos", keywords: "research",
+                final_pdf_path: "manuscripts/proof.pdf", status: "ready_for_publication",
+            },
+            "id",
+        )
+        .await?;
+    let version = db::table("publications")
+        .insert_get_id(
+            values! {
+                manuscript_id: manuscript, title: "Earlier draft title", access_status: "restricted",
+            },
+            "id",
+        )
+        .await?;
+    db::table("manuscripts")
+        .filter(db::col("id").eq(manuscript))
+        .update(values! { current_publication_id: version })
+        .await?;
+    let path = format!("/editor/manuscripts/{manuscript}/prepare-publication");
+    app.post(&path)
+        .acting_as(&editor)
+        .form([
+            ("doi", "10.1234/approved-article"),
+            ("volume", "1"),
+            ("issue", "1"),
+            ("page_range", "1–5"),
+            ("publication_date", "2026-12-12"),
+        ])
+        .await
+        .assert_redirect_to(&path);
+    app.assert_database_count("publications", 1).await;
+    app.assert_database_has(
+        "publications",
+        json!({
+            "id": version, "status": "published", "access_status": "restricted", "title": "Approved article",
+        }),
+    )
+    .await;
+    app.get("/manuscripts/approved-article")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("article.has_pdf", false);
+    app.get("/manuscripts/approved-article/pdf").await.assert_status(404);
     Ok(())
 }
 

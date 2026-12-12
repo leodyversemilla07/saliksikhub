@@ -138,6 +138,7 @@ class LegacyImportTest(unittest.TestCase):
         self.assertEqual({"payment_log": 1}, report["unported_tables_or_records"])
         self.assertEqual({"users": ["bio"]}, report["unported_populated_columns"])
         self.assertEqual(4, report["files_copied"])
+        self.assertEqual(1, report["publication_snapshots_created"])
         self.assertEqual(source_before, self.source.read_bytes())
         self.assertEqual(template_before, self.template.read_bytes())
 
@@ -179,6 +180,34 @@ class LegacyImportTest(unittest.TestCase):
         self.assertIn("manuscripts row 23: missing reference to issues", failure.stderr)
         self.assertFalse(self.output.exists())
 
+    def test_publication_history_keeps_the_active_version_and_access_status(self):
+        with closing(sqlite3.connect(self.source)) as source:
+            source.executescript("""
+                ALTER TABLE manuscripts ADD COLUMN current_publication_id INTEGER;
+                CREATE TABLE publications (
+                    id INTEGER PRIMARY KEY, manuscript_id INTEGER, version_major INTEGER, version_minor INTEGER,
+                    version_stage TEXT, status TEXT, access_status TEXT, title TEXT, keywords TEXT
+                );
+                INSERT INTO publications VALUES
+                    (53, 23, 1, 0, 'published', 'published', 'open', 'Original title', '["original"]'),
+                    (54, 23, 1, 1, 'corrected', 'published', 'subscription', 'Corrected title', '["new","terms"]'),
+                    (55, 23, 1, 2, 'corrected', 'draft', 'subscription', 'Unpublished draft', NULL);
+                UPDATE manuscripts SET current_publication_id = 54;
+            """)
+        transfer = self.run_import("--output", str(self.output))
+        self.assertEqual(0, transfer.returncode, transfer.stderr)
+        report = json.loads(transfer.stdout)
+        self.assertEqual(3, report["imported_rows"]["publications"])
+        self.assertEqual(0, report["publication_snapshots_created"])
+        with closing(sqlite3.connect(self.output / "storage/app/database.sqlite")) as bundle:
+            self.assertEqual(("Corrected title", "new, terms", 54), bundle.execute(
+                "SELECT title, keywords, current_publication_id FROM manuscripts WHERE id = 23"
+            ).fetchone())
+            self.assertEqual([
+                (53, "open", None),
+                (54, "subscription", "manuscripts/final.pdf"),
+                (55, "subscription", None),
+            ], bundle.execute("SELECT id, access_status, final_pdf_path FROM publications ORDER BY id").fetchall())
     def test_rejects_path_traversal_and_preserves_two_factor_requirement(self):
         self.change_source("UPDATE users SET avatar = '../original.pdf'")
         failure = self.run_import()
