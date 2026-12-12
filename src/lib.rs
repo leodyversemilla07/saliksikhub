@@ -1,6 +1,7 @@
 mod app;
 pub mod config;
 mod console;
+pub(crate) mod counter;
 pub mod events;
 pub mod http;
 pub mod listeners;

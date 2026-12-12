@@ -2,6 +2,8 @@ use laravel::db::{self, col, values};
 use laravel::http::{Method, Next, middleware};
 use laravel::prelude::*;
 
+use crate::counter;
+
 #[derive(Clone, Copy)]
 pub(crate) enum Usage {
     Article(i64),
@@ -28,6 +30,16 @@ pub async fn track(request: Request, next: Next) -> Response {
                 .iter()
                 .any(|term| agent.contains(term))
         });
+    let session =
+        if eligible && request.header("sec-gpc") != Some("1") && !counter::crawler(request.header("user-agent")) {
+            request
+                .session()
+                .ok()
+                .zip(request.encrypter().ok())
+                .map(|(session, encrypter)| counter::reader_key(&session.id(), encrypter.key()))
+        } else {
+            None
+        };
     let mut response = next.run(request).await;
     if let Some(usage) = response.extensions_mut().remove::<Usage>() {
         let successful = response.status() == 200
@@ -37,11 +49,19 @@ pub async fn track(request: Request, next: Next) -> Response {
                     .headers()
                     .get("content-range")
                     .is_some_and(|range| range.as_bytes().starts_with(b"bytes 0-")));
-        if eligible
-            && successful
-            && let Err(error) = record(usage).await
-        {
-            tracing::warn!(?error, "article usage could not be recorded");
+        if eligible && successful {
+            if let Err(error) = record(usage).await {
+                tracing::warn!(?error, "article usage could not be recorded");
+            }
+            if let Some(reader) = session {
+                let (manuscript, download) = match usage {
+                    Usage::Article(id) => (id, false),
+                    Usage::Pdf { manuscript, .. } => (manuscript, true),
+                };
+                if let Err(error) = counter::record(manuscript, download, &reader).await {
+                    tracing::warn!(?error, "COUNTER usage could not be recorded");
+                }
+            }
         }
     }
     response

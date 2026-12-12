@@ -3,6 +3,8 @@ use laravel::db::{self, col, values};
 use laravel::http::client;
 use laravel::testing::prelude::*;
 
+const READER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36";
+
 fn indexing_app() -> Application {
     app::testing::configure()
         .with_envs([
@@ -339,6 +341,209 @@ async fn usage_reports_count_successful_public_requests_and_scope_exports(app: A
         .assert_see_html("\"'=Research\",2,2");
     app.assert_database_has("galleys", json!({"id": galley, "download_count": 12}))
         .await;
+    Ok(())
+}
+
+#[laravel::test(app = indexing_app)]
+async fn sushi_reports_monthly_counter_metrics_and_isolates_institutions(app: Application) -> laravel::Result<()> {
+    use laravel::storage;
+    use laravel::time::Timestamp;
+
+    let _disk = storage::fake("local")?;
+    app.travel_to("2026-12-12T12:00:00Z".parse::<Timestamp>()?);
+    let article = record("counter", Some("10.1234/counter")).await?;
+    let other = record("other-counter", None).await?;
+    let institution: i64 = db::table("journals")
+        .filter(col("id").eq(article.journal))
+        .value("institution_id")
+        .await?
+        .unwrap();
+    let outside: i64 = db::table("journals")
+        .filter(col("id").eq(other.journal))
+        .value("institution_id")
+        .await?
+        .unwrap();
+    db::table("counter_reporting_start")
+        .insert(values! { id: 1_i64, date: "2026-11-20" })
+        .await?;
+    let path = "manuscripts/counter.pdf";
+    storage::disk("local")?.put(path, "%PDF-1.4\n%%EOF").await?;
+    db::table("manuscripts")
+        .filter(col("id").eq(article.manuscript))
+        .update(values! { final_pdf_path: path })
+        .await?;
+    let public = format!("/publications/{}", article.manuscript);
+    let pdf = format!("{public}/pdf");
+    let browser = app.get(&public).header("user-agent", READER_AGENT).await;
+    browser.assert_ok();
+    app.travel_to("2026-12-12T12:00:09Z".parse::<Timestamp>()?);
+    app.get("/manuscripts/counter")
+        .header("user-agent", READER_AGENT)
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok();
+    app.get(&pdf)
+        .header("user-agent", READER_AGENT)
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok();
+    app.get(&pdf)
+        .header("user-agent", READER_AGENT)
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok();
+    app.travel_to("2026-12-12T12:00:45Z".parse::<Timestamp>()?);
+    app.get(&pdf)
+        .header("user-agent", READER_AGENT)
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok();
+    app.travel_to("2026-12-13T12:00:00Z".parse::<Timestamp>()?);
+    app.get(&pdf)
+        .header("user-agent", READER_AGENT)
+        .with_cookies_from(&browser)
+        .await
+        .assert_ok();
+    app.get(&public).header("user-agent", READER_AGENT).await.assert_ok();
+    app.get(&public).header("user-agent", "AddThis").await.assert_ok();
+    app.get(&public)
+        .header("user-agent", READER_AGENT)
+        .header("sec-gpc", "1")
+        .await
+        .assert_ok();
+    app.get(format!("/publications/{}", other.manuscript))
+        .header("user-agent", READER_AGENT)
+        .await
+        .assert_ok();
+
+    app.travel_to("2027-01-02T12:00:00Z".parse::<Timestamp>()?);
+    let issued = app.command(&format!("sushi:issue {institution} library")).await;
+    let key = issued
+        .assert_successful()
+        .output()
+        .lines()
+        .find_map(|line| line.strip_prefix("API_Key: "))
+        .unwrap();
+    assert_eq!(key.len(), 48);
+    let digest: String = db::table("sushi_credentials")
+        .filter(col("institution_id").eq(institution))
+        .value("api_key_hash")
+        .await?
+        .unwrap();
+    assert_eq!(digest.len(), 64);
+    assert_ne!(digest, key);
+    let scope = format!("customer_id=institution-{institution}&requestor_id=library");
+    let listing = format!("/api/sushi/r51/reports?{scope}");
+    app.get("/api/sushi/r51/status")
+        .await
+        .assert_ok()
+        .assert_json_path("Service_Active", true);
+    app.get(&listing)
+        .await
+        .assert_status(401)
+        .assert_json_path("Code", 2020);
+    app.get(&listing)
+        .header("x-api-key", key)
+        .await
+        .assert_ok()
+        .assert_json_path("0.Report_ID", "TR")
+        .assert_json_path("0.First_Month_Available", "2026-12");
+    app.get(format!("/api/sushi/r51/members?{scope}"))
+        .header("x-api-key", key)
+        .await
+        .assert_ok()
+        .assert_json_path("0.Customer_ID", format!("institution-{institution}"));
+    app.get(format!(
+        "/api/sushi/r51/reports?customer_id=institution-{outside}&requestor_id=library"
+    ))
+    .header("x-api-key", key)
+    .await
+    .assert_status(401)
+    .assert_json_path("Code", 2020);
+
+    let range = format!("{scope}&begin_date=2026-12&end_date=2026-12");
+    let title = app
+        .get(format!("/api/sushi/r51/reports/tr_j3?{range}"))
+        .header("x-api-key", key)
+        .await;
+    title
+        .assert_ok()
+        .assert_header("cache-control", "private, no-store")
+        .assert_json_path("Report_Header.Release", "5.1")
+        .assert_json_path("Report_Header.Report_Filters.End_Date", "2026-12-31")
+        .assert_json_path("Report_Items.0.Attribute_Performance.0.Access_Type", "Open")
+        .assert_json_path(
+            "Report_Items.0.Attribute_Performance.0.Performance.Total_Item_Investigations.2026-12",
+            5,
+        )
+        .assert_json_path(
+            "Report_Items.0.Attribute_Performance.0.Performance.Unique_Item_Investigations.2026-12",
+            3,
+        )
+        .assert_json_path(
+            "Report_Items.0.Attribute_Performance.0.Performance.Total_Item_Requests.2026-12",
+            3,
+        )
+        .assert_json_path(
+            "Report_Items.0.Attribute_Performance.0.Performance.Unique_Item_Requests.2026-12",
+            2,
+        );
+    assert_eq!(title.json()["Report_Items"].as_array().unwrap().len(), 1);
+    app.get(format!("/api/sushi/r51/reports/tr_j1?{range}"))
+        .header("x-api-key", key)
+        .await
+        .assert_ok()
+        .assert_json_path("Report_Items", json!([]))
+        .assert_json_path("Report_Header.Exceptions.0.Code", 3030);
+    app.get(format!("/api/sushi/r51/reports/ir?{range}&include_parent_details=True&yop=2025-2026&metric_type=Unique_Item_Requests&api_key={key}"))
+        .await.assert_ok().assert_json_path("Report_Items.0.Items.0.Item_ID.DOI", "10.1234/counter")
+        .assert_json_path("Report_Items.0.Items.0.Attribute_Performance.0.Performance", json!({"Unique_Item_Requests": {"2026-12": 2}}));
+
+    app.get(format!(
+        "/api/sushi/r51/reports/tr?{scope}&begin_date=2026-11&end_date=2027-01"
+    ))
+    .header("x-api-key", key)
+    .await
+    .assert_ok()
+    .assert_json_path("Report_Header.Report_Filters.Begin_Date", "2026-12-01")
+    .assert_json_path("Report_Header.Exceptions.0.Code", 3032)
+    .assert_json_path("Report_Header.Exceptions.1.Code", 3031);
+    app.get(format!(
+        "/api/sushi/r51/reports/tr?{scope}&begin_date=2027-01&end_date=2027-01"
+    ))
+    .header("x-api-key", key)
+    .await
+    .assert_status(400)
+    .assert_json_path("Code", 3020);
+    db::table("counter_daily_usage")
+        .insert(values! {
+            manuscript_id: article.manuscript, journal_id: article.journal, institution_id: institution,
+            date: "2026-12-20", access_type: "Controlled", total_investigations: 4_i64, unique_investigations: 3_i64,
+            total_requests: 4_i64, unique_requests: 3_i64,
+        })
+        .await?;
+    app.get(format!("/api/sushi/r51/reports/tr_j4?{range}"))
+        .header("x-api-key", key)
+        .await
+        .assert_ok()
+        .assert_json_path("Report_Items.0.Attribute_Performance.0.YOP", "2026")
+        .assert_json_path(
+            "Report_Items.0.Attribute_Performance.0.Performance.Total_Item_Requests.2026-12",
+            4,
+        );
+    let rotated = app.command(&format!("sushi:issue {institution} library")).await;
+    let new_key = rotated
+        .assert_successful()
+        .output()
+        .lines()
+        .find_map(|line| line.strip_prefix("API_Key: "))
+        .unwrap();
+    app.get(&listing).header("x-api-key", key).await.assert_status(401);
+    app.get(&listing).header("x-api-key", new_key).await.assert_ok();
+    app.command(&format!("sushi:revoke {institution} library"))
+        .await
+        .assert_successful();
+    app.get(&listing).header("x-api-key", new_key).await.assert_status(401);
     Ok(())
 }
 

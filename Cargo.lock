@@ -3536,12 +3536,15 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 name = "saliksikhub"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "hmac",
  "laravel-rust",
  "mimalloc",
+ "regex",
  "serde",
  "serde_json",
  "sha1 0.11.0",
+ "sha2",
  "subtle",
  "thiserror",
  "tokio",

@@ -17,9 +17,10 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - Article DOI deposits through Crossref and DataCite, OAI-PMH harvesting, and
   JATS and PubMed XML exports
 - Journal and article usage reports with CSV exports
+- Institution-scoped COUNTER 5.1 title and item reports through SUSHI
 
-Additional galley formats, COUNTER/SUSHI reporting, payments, subscriptions,
-and the production data transfer remain part of the migration.
+Additional galley formats, payments, subscriptions, and the production data
+transfer remain part of the migration.
 
 ## Run locally
 
@@ -120,6 +121,36 @@ PDF requests, including a PDF range request that starts at byte zero. Obvious
 crawler requests and prefetches are excluded. The app stores aggregate counts
 without reader identifiers. Legacy imports use raw events where available and
 fall back to saved daily totals, including historical full-text formats.
+
+## COUNTER SUSHI
+
+The SUSHI base is `/api/sushi/r51`. `status` is public. Report discovery,
+`members`, and `reports/{id}` require the customer ID, requestor ID, and
+API key. Each customer can harvest activity for the journals its institution
+publishes. Subscriber and consortium usage attribution are separate work.
+The release supports `TR`, `TR_J1`, `TR_J3`, `TR_J4`, `IR`, and `IR_A1`.
+
+Use the institution's numeric ID to issue credentials. Running `sushi:issue`
+again for the same institution and requestor replaces the previous key. The
+command displays the key once. The database stores its hash.
+
+```bash
+cargo run -- sushi:issue 42 library-harvester
+cargo run -- sushi:revoke 42 library-harvester
+```
+
+Send `customer_id=institution-42`, `requestor_id=library-harvester`, and the
+API key via `X-API-Key` or the SUSHI `api_key` query parameter. For a report,
+send `begin_date` and `end_date` as `YYYY-MM` or complete month boundaries in
+`YYYY-MM-DD`. Reports start with the first complete month after collection
+begins. Existing usage totals remain available in the editorial dashboard.
+Set `SUSHI_REGISTRY_URL` when a COUNTER Registry entry is available.
+
+COUNTER collection uses daily pseudonymous session fingerprints and the
+bundled COUNTER crawler list. The scheduler removes fingerprints from previous
+UTC days. This reporting profile has not undergone a COUNTER audit. Platform,
+access-denied, and institution-subscriber reports are outside the profile.
+[COUNTER 5.1 SUSHI guide](https://cop5.projectcounter.org/en/5.1/08-sushi/index.html) · [COUNTER crawler list](https://github.com/Project-Counter/counter-bots)
 
 ## Transfer legacy data
 

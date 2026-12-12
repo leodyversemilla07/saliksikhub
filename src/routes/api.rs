@@ -1,6 +1,6 @@
 use laravel::prelude::Router;
 
-use crate::http::handlers::{jats, oai, pubmed};
+use crate::http::handlers::{jats, oai, pubmed, sushi};
 
 pub fn routes(route: &mut Router) {
     route.get("/oai", oai::index);
@@ -13,4 +13,9 @@ pub fn routes(route: &mut Router) {
     route.get("/pubmed/publications/{publication}/download", pubmed::download);
     route.get("/pubmed/issue/{issue}", pubmed::issue);
     route.post("/pubmed/batch", pubmed::batch);
+    route.get("/sushi/status", sushi::status);
+    route.get("/sushi/r51/status", sushi::status);
+    route.get("/sushi/r51/members", sushi::members);
+    route.get("/sushi/r51/reports", sushi::reports);
+    route.get("/sushi/r51/reports/{report}", sushi::show);
 }
