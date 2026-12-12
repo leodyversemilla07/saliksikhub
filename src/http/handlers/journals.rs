@@ -53,6 +53,14 @@ fn active_journals() -> db::Builder {
     catalog().filter(col("j.is_active").eq(true))
 }
 
+pub(super) async fn by_id(id: i64) -> laravel::Result<Journal> {
+    active_journals()
+        .filter(col("j.id").eq(id))
+        .first()
+        .await?
+        .or_abort(404)
+}
+
 pub async fn current(request: &Request) -> laravel::Result<Option<Journal>> {
     let host = request.host();
     let hosted = for_host(host.as_str()).await?;

@@ -8,14 +8,16 @@ export default function ArticlePage({
     version,
     galleys,
     retraction,
+    pdfBase,
 }: {
     journal: Journal;
     article: Article;
     version: string | null;
     galleys: { id: number; label: string; locale: string }[];
     retraction: { date: string | null; reason: string | null } | null;
+    pdfBase: string | null;
 }) {
-    const articleUrl = article.slug && `/manuscripts/${encodeURIComponent(article.slug)}`;
+    const articleUrl = pdfBase ?? (article.slug && `/manuscripts/${encodeURIComponent(article.slug)}`);
     return (
         <JournalLayout journal={journal} title={article.title}>
             <article className="max-w-3xl">

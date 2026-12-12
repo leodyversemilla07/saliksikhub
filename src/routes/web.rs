@@ -203,6 +203,9 @@ pub fn routes(route: &mut Router) {
     route.get("/galleys/{id}/view", galleys::view);
     route.get("/galleys/{id}/download", galleys::download);
     route.get("/manuscripts/{slug}", publications::article);
+    route.get("/publications/{id}", publications::permanent_article);
+    route.get("/publications/{id}/pdf", publications::permanent_pdf);
+    route.get("/publications/{id}/galleys/{galley}", publications::permanent_galley);
     route.get("/search", publications::search);
 
     route.fallback(async || laravel::abort(404));

@@ -1,3 +1,4 @@
+mod doi;
 mod fortify_credentials;
 mod inspire;
 

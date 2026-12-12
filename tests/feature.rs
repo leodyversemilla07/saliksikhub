@@ -662,6 +662,13 @@ async fn accepted_manuscripts_need_the_authors_proof_approval_before_publication
         .await
         .assert_redirect_to(&versions);
     app.assert_database_count("publications", 1).await;
+    let mut invalid_doi = publication;
+    invalid_doi[0] = ("doi", "invalid-doi");
+    app.post(format!("{edit}/prepare-publication"))
+        .acting_as(&editor)
+        .form(invalid_doi)
+        .await
+        .assert_invalid(&["doi"]);
     app.post(format!("{edit}/prepare-publication"))
         .acting_as(&editor)
         .form(publication)

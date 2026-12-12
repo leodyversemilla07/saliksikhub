@@ -14,10 +14,11 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
   copyediting, proof approval, versioned PDF galleys, correction drafts,
   scheduled releases, and public retraction notices
 - Administration for institutions, journals, issues, and journal memberships
+- Article DOI deposits through Crossref and DataCite, OAI-PMH harvesting, and
+  PubMed XML exports
 
-Additional galley formats, DOI registration, indexing exports, usage reports,
-payments, subscriptions, and the production data transfer remain part of the
-migration.
+Additional galley formats, JATS harvesting, usage reports, payments,
+subscriptions, and the production data transfer remain part of the migration.
 
 ## Run locally
 
@@ -68,6 +69,40 @@ SaliksikHub uses Laravel for Rust's session guard and `model::Users<User>`,
 verification links. Account routes run in the framework's web middleware group.
 SaliksikHub adds its authenticator challenge between `Auth::validate` and
 `Auth::login`. [Authentication](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/authentication.md) · [Password reset](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/passwords.md) · [Email verification](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/verification.md)
+
+## DOI registration and indexing
+
+Use the manuscript ID for DOI commands. Set `APP_URL` to the public site so
+deposited DOI URLs point to permanent article pages at `/publications/{id}`.
+Set agency credentials in the environment before submitting. The DOI entered
+during publication stays with the article through corrections. For a published
+article without a DOI, use `doi:assign` with a DOI from your agency prefix.
+
+```bash
+cargo run -- doi:assign 42 10.1234/article-42
+cargo run -- doi:deposit 42 --agency crossref
+cargo run -- doi:deposit 42 --agency crossref --submit
+cargo run -- doi:deposit 42 --agency crossref --submit --production
+cargo run -- doi:status 10.1234/article-42
+```
+
+`doi:deposit` prints metadata by default. `--submit` sends it to the agency
+sandbox, and `--submit --production` sends a live deposit. Use `--update`
+when submitting revised metadata for an existing deposit. Crossref receipts
+record queue acceptance. Confirm processing in Crossref using the batch ID.
+DataCite registration is recorded when the agency reports the DOI as findable.
+[Crossref deposit guide](https://www.crossref.org/documentation/register-maintain-records/direct-deposit-xml/https-post/)
+
+Harvest Dublin Core metadata through `/api/oai?verb=Identify`. Use
+`OAI_REPOSITORY_IDENTIFIER` to preserve the repository identifier across domain
+changes, and `OAI_ADMIN_EMAIL` for the repository contact. Indexed records use
+stable manuscript identifiers and expose retractions as deleted records.
+
+PubMed XML is available at `/api/pubmed/publications/{publication}` and
+`/api/pubmed/issue/{issue}`. Use the publication version ID for article exports.
+Append `/download` to an article export for an attachment, or POST
+`{"publication_ids": [42, 43]}` to `/api/pubmed/batch`. XML export requires a
+publication date and journal ISSN. [PubMed article DTD](https://www.ncbi.nlm.nih.gov/entrez/query/static/PubMed.dtd)
 
 ## Transfer legacy data
 

@@ -7,7 +7,7 @@ use laravel::time::civil::Date;
 use serde::Serialize;
 
 use super::publication_versions::lifecycle;
-use super::{editorial, journals, notifications, submissions};
+use super::{editorial, journals, metadata, notifications, submissions};
 use crate::models::User;
 
 #[laravel::input]
@@ -188,8 +188,11 @@ pub async fn publish(
 ) -> laravel::Result<Redirect> {
     let journal = editorial::editing_journal(&user, form.request()).await?;
     editorial::manuscript(journal.id, id).await?;
+    let Some(doi) = metadata::normalize_doi(&form.doi) else {
+        laravel::validation::invalid!(doi => "Enter a valid DOI, such as 10.1234/article.");
+    };
     let doi_exists = db::table("manuscripts")
-        .filter(col("doi").eq(&form.doi) & col("id").ne(id))
+        .filter(db::raw!("LOWER(doi) = {doi}") & col("id").ne(id))
         .exists()
         .await?;
     if doi_exists {
@@ -205,7 +208,7 @@ pub async fn publish(
         }
         let now = laravel::now();
         ready.clone().update(values! {
-            doi: &form.doi, volume: &form.volume, issue: &form.issue, page_range: &form.page_range,
+            doi: &doi, volume: &form.volume, issue: &form.issue, page_range: &form.page_range,
             publication_date: form.publication_date, updated_at: now.timestamp(),
         }).await?;
         if form.publication_date > now.date() {

@@ -108,8 +108,16 @@ pub async fn issue(Params(slug): Params<String>, request: Request) -> laravel::R
 
 pub async fn article(Params(slug): Params<String>, request: Request) -> laravel::Result<Page> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    let mut article: Article = catalog_articles(journal.id)
-        .filter(visible_release() | col("current_publication_id").is_in(retracted_publications()))
+    render_article(journal, slug, None).await
+}
+
+pub async fn permanent_article(Params(id): Params<i64>) -> laravel::Result<Page> {
+    let (journal, slug) = publication_location(id).await?;
+    render_article(journal, slug, Some(id)).await
+}
+
+async fn render_article(journal: journals::Journal, slug: String, permanent: Option<i64>) -> laravel::Result<Page> {
+    let mut article: Article = discovery_articles(journal.id)
         .filter(col("slug").eq(&slug))
         .first()
         .await?
@@ -152,11 +160,13 @@ pub async fn article(Params(slug): Params<String>, request: Request) -> laravel:
             .exists()
             .await?;
     }
-    set_article_head(&journal, &article, slug, retraction.is_some())?;
+    let pdf_base = permanent.map(|id| format!("/publications/{id}"));
+    set_article_head(&journal, &article, slug, permanent, retraction.is_some())?;
     Ok(inertia::render(
         "Article",
         props! { journal => journal, article => article, galleys => galleys,
-        version => version.map(|version| format!("{}.{}", version.version_major, version.version_minor)), retraction => retraction },
+        version => version.map(|version| format!("{}.{}", version.version_major, version.version_minor)),
+        retraction => retraction, pdfBase => pdf_base },
     ))
 }
 
@@ -164,9 +174,13 @@ fn set_article_head(
     journal: &journals::Journal,
     article: &Article,
     slug: String,
+    permanent: Option<i64>,
     retracted: bool,
 ) -> laravel::Result<()> {
-    let url = laravel::url::route(self::article, &slug)?;
+    let url = match permanent {
+        Some(id) => super::metadata::resource_url(id),
+        None => laravel::url::route(self::article, &slug)?,
+    };
     let description: String = article
         .summary
         .split_whitespace()
@@ -224,7 +238,11 @@ fn set_article_head(
         head = head.meta("citation_issn", issn);
     }
     if article.has_pdf {
-        head = head.meta("citation_pdf_url", laravel::url::route(pdf, slug)?);
+        let pdf_url = match permanent {
+            Some(id) => format!("{}/pdf", super::metadata::resource_url(id)),
+            None => laravel::url::route(pdf, slug)?,
+        };
+        head = head.meta("citation_pdf_url", pdf_url);
     }
     head::merge(head.schema(schema));
     Ok(())
@@ -232,7 +250,16 @@ fn set_article_head(
 
 pub async fn pdf(Params(slug): Params<String>, request: Request) -> laravel::Result<Response> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    let (proof, galley): (Option<String>, Option<String>) = readable_articles(journal.id)
+    article_pdf(journal.id, slug).await
+}
+
+pub async fn permanent_pdf(Params(id): Params<i64>) -> laravel::Result<Response> {
+    let (journal, slug) = publication_location(id).await?;
+    article_pdf(journal.id, slug).await
+}
+
+async fn article_pdf(journal: i64, slug: String) -> laravel::Result<Response> {
+    let (proof, galley): (Option<String>, Option<String>) = readable_articles(journal)
         .filter(col("slug").eq(slug))
         .select(("final_pdf_path", galleys::primary_path().alias("galley_path")))
         .first()
@@ -250,12 +277,31 @@ pub async fn pdf(Params(slug): Params<String>, request: Request) -> laravel::Res
 
 pub async fn galley(Params((slug, galley)): Params<(String, i64)>, request: Request) -> laravel::Result<Response> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    let path = galleys::public_pdfs(journal.id, &slug)
+    article_galley(journal.id, &slug, galley).await
+}
+
+pub async fn permanent_galley(Params((id, galley)): Params<(i64, i64)>) -> laravel::Result<Response> {
+    let (journal, slug) = publication_location(id).await?;
+    article_galley(journal.id, &slug, galley).await
+}
+
+async fn article_galley(journal: i64, slug: &str, galley: i64) -> laravel::Result<Response> {
+    let path = galleys::public_pdfs(journal, slug)
         .filter(col("id").eq(galley))
         .value::<String>("file_path")
         .await?
         .or_abort(404)?;
     galleys::serve(&path)
+}
+
+async fn publication_location(id: i64) -> laravel::Result<(journals::Journal, String)> {
+    let (journal, slug): (i64, String) = db::table("manuscripts")
+        .filter(col("id").eq(id) & col("journal_id").is_not_null() & col("slug").is_not_null())
+        .select(["journal_id", "slug"])
+        .first()
+        .await?
+        .or_abort(404)?;
+    Ok((journals::by_id(journal).await?, slug))
 }
 
 pub async fn search(Query(filters): Query<SearchFilters>, request: Request) -> laravel::Result<Page> {
@@ -327,8 +373,19 @@ pub(super) fn articles(journal_id: i64) -> db::Builder {
     catalog_articles(journal_id).filter(visible_release())
 }
 
+pub(super) fn discovery_articles(journal_id: i64) -> db::Builder {
+    catalog_articles(journal_id)
+        .filter(visible_release() | col("current_publication_id").is_in(retracted_publications()))
+}
+
+pub(super) fn released_article() -> db::Condition {
+    col("manuscripts.status").is_in(["published", "published_online_first"])
+        & (visible_release() | col("manuscripts.current_publication_id").is_in(retracted_publications()))
+}
+
 fn visible_release() -> db::Condition {
-    col("current_publication_id").is_null() | col("current_publication_id").is_in(active_publications())
+    col("manuscripts.current_publication_id").is_null()
+        | col("manuscripts.current_publication_id").is_in(active_publications())
 }
 
 fn catalog_articles(journal_id: i64) -> db::Builder {

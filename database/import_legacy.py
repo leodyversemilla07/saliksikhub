@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 TABLES = (
     "institutions", "journals", "users", "platform_settings", "journal_user",
     "journal_pages", "journal_page_sections", "journal_menus", "announcements",
-    "issues", "manuscripts", "publications", "galleys", "reviews", "editorial_decisions", "manuscript_revisions",
+    "issues", "manuscripts", "publications", "galleys", "dois", "reviews", "editorial_decisions", "manuscript_revisions",
     "notifications", "expertises", "expertise_user",
 )
 RUNTIME_TABLES = {
@@ -295,6 +295,16 @@ def link_publications(destination):
         UPDATE manuscripts AS m SET title = COALESCE(p.title, m.title)
         FROM publications p WHERE m.current_publication_id = p.id
             AND p.deleted_at IS NULL AND p.version_stage = 'retracted'
+    """)
+    destination.execute("""
+        UPDATE manuscripts AS m SET doi = (
+            SELECT d.doi FROM dois d
+            WHERE d.doiable_type = 'App\\Models\\Publication' AND d.doiable_id = m.current_publication_id
+                AND d.status IN ('deposited', 'stale') AND d.deleted_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM manuscripts other WHERE LOWER(other.doi) = LOWER(d.doi))
+            ORDER BY CASE d.status WHEN 'deposited' THEN 0 ELSE 1 END, d.id DESC LIMIT 1
+        )
+        WHERE (m.doi IS NULL OR TRIM(m.doi) = '') AND m.current_publication_id IS NOT NULL
     """)
     return snapshots
 

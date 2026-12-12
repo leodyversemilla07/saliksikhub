@@ -182,7 +182,7 @@ class LegacyImportTest(unittest.TestCase):
 
     def test_publication_history_keeps_the_active_version_and_access_status(self):
         with closing(sqlite3.connect(self.source)) as source:
-            source.executescript("""
+            source.executescript(r"""
                 ALTER TABLE manuscripts ADD COLUMN current_publication_id INTEGER;
                 CREATE TABLE publications (
                     id INTEGER PRIMARY KEY, manuscript_id INTEGER, version_major INTEGER, version_minor INTEGER,
@@ -204,6 +204,13 @@ class LegacyImportTest(unittest.TestCase):
                     (75, 54, 'Remote PDF', 'en', 'application/pdf', '', 'https://journal.test/paper.pdf', 1, 2, 0, NULL, NULL),
                     (76, 55, 'Draft PDF', 'fil', 'application/pdf', 'galleys/23/55/draft.pdf', NULL, 0, 1,
                         0, NULL, '2023-12-01 12:00:00');
+                CREATE TABLE dois (
+                    id INTEGER PRIMARY KEY, doiable_type TEXT, doiable_id INTEGER, doi TEXT,
+                    prefix TEXT, suffix TEXT, status TEXT, registration_agency TEXT, registered_at TEXT
+                );
+                INSERT INTO dois VALUES
+                    (84, 'App\Models\Publication', 54, '10.1234/imported', '10.1234', 'imported', 'deposited',
+                        'datacite', '2023-12-01 12:00:00');
                 UPDATE manuscripts SET current_publication_id = 55;
             """)
         files = {"galleys/23/53/article.pdf": b"%PDF-1.7\nOriginal", "galleys/23/54/article.html": b"<p>Article</p>"}
@@ -216,10 +223,15 @@ class LegacyImportTest(unittest.TestCase):
         report = json.loads(transfer.stdout)
         self.assertEqual(3, report["imported_rows"]["publications"])
         self.assertEqual(4, report["imported_rows"]["galleys"])
+        self.assertEqual(1, report["imported_rows"]["dois"])
         self.assertEqual(0, report["publication_snapshots_created"])
         with closing(sqlite3.connect(self.output / "storage/app/database.sqlite")) as bundle:
             self.assertEqual(("Corrected title", "new, terms", 54), bundle.execute(
                 "SELECT title, keywords, current_publication_id FROM manuscripts WHERE id = 23"
+            ).fetchone())
+            self.assertEqual(("10.1234/imported",), bundle.execute("SELECT doi FROM manuscripts WHERE id = 23").fetchone())
+            self.assertEqual((54, "deposited", "datacite", "2023-12-01T04:00:00+00:00"), bundle.execute(
+                "SELECT doiable_id, status, registration_agency, registered_at FROM dois WHERE id = 84"
             ).fetchone())
             self.assertEqual([
                 (53, "open", None),
