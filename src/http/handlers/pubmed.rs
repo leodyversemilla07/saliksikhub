@@ -1,16 +1,9 @@
-use laravel::db::col;
 use laravel::prelude::*;
 use laravel::validation::Valid;
 
-use super::metadata::{self, ArticleMetadata, text};
+use super::metadata::{self, ArticleMetadata, ExportBatch, text};
 
 const XML_START: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE ArticleSet SYSTEM \"https://www.ncbi.nlm.nih.gov/entrez/query/static/PubMed.dtd\">\n<ArticleSet>";
-
-#[laravel::input]
-#[validate(anyone)]
-pub struct Batch {
-    publication_ids: Vec<i64>,
-}
 
 pub async fn show(Params(publication): Params<i64>) -> laravel::Result<Response> {
     export_publication(publication, "inline").await
@@ -21,11 +14,7 @@ pub async fn download(Params(publication): Params<i64>) -> laravel::Result<Respo
 }
 
 async fn export_publication(publication: i64, disposition: &str) -> laravel::Result<Response> {
-    let article: ArticleMetadata = metadata::released()
-        .filter(col("publications.id").eq(publication) & col("publications.version_stage").ne("retracted"))
-        .first()
-        .await?
-        .or_abort(404)?;
+    let article = metadata::export_article(publication).await?;
     let xml = export(&[article])?;
     Ok(metadata::xml_response(xml).with_header(
         "content-disposition",
@@ -34,17 +23,7 @@ async fn export_publication(publication: i64, disposition: &str) -> laravel::Res
 }
 
 pub async fn issue(Params(issue): Params<i64>) -> laravel::Result<Response> {
-    let articles: Vec<ArticleMetadata> = metadata::released()
-        .join(
-            "issues",
-            col("issues.id").eq(col("manuscripts.issue_id"))
-                & col("issues.journal_id").eq(col("manuscripts.journal_id")),
-        )
-        .filter(col("issues.id").eq(issue) & col("issues.status").eq("published"))
-        .filter(col("publications.version_stage").is_null() | col("publications.version_stage").ne("retracted"))
-        .order_by("manuscripts.id")
-        .get()
-        .await?;
+    let articles = metadata::export_issue(issue).await?;
     let xml = export(&articles)?;
     Ok(metadata::xml_response(xml).with_header(
         "content-disposition",
@@ -52,32 +31,13 @@ pub async fn issue(Params(issue): Params<i64>) -> laravel::Result<Response> {
     ))
 }
 
-pub async fn batch(Valid(input): Valid<Batch>) -> laravel::Result<Response> {
-    let mut ids = input.publication_ids;
-    if !(1..=100).contains(&ids.len()) || ids.iter().any(|id| *id <= 0) {
-        return Err(laravel::abort_with(
-            422,
-            "Choose between 1 and 100 valid publication IDs.",
-        ));
-    }
-    ids.sort_unstable();
-    ids.dedup();
-    let articles: Vec<ArticleMetadata> = metadata::released()
-        .filter(col("publications.id").is_in(ids.clone()) & col("publications.version_stage").ne("retracted"))
-        .order_by("publications.id")
-        .get()
-        .await?;
-    if articles.len() != ids.len() {
-        return Err(laravel::abort(404));
-    }
+pub async fn batch(input: Valid<ExportBatch>) -> laravel::Result<Response> {
+    let articles = metadata::export_batch(input).await?;
     Ok(metadata::xml_response(export(&articles)?)
         .with_header("content-disposition", "attachment; filename=\"pubmed-batch.xml\""))
 }
 
 fn export(articles: &[ArticleMetadata]) -> laravel::Result<String> {
-    if articles.is_empty() {
-        return Err(laravel::abort(404));
-    }
     let mut xml = String::from(XML_START);
     for article in articles {
         write_article(&mut xml, article)?;

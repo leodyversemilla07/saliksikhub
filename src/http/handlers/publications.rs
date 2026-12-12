@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::{galleys, journals};
+use crate::http::middleware::record_usage::Usage;
 
 #[derive(db::FromRow, Serialize)]
 struct Issue {
@@ -106,17 +107,17 @@ pub async fn issue(Params(slug): Params<String>, request: Request) -> laravel::R
     render_issue(journal, Some(issue)).await
 }
 
-pub async fn article(Params(slug): Params<String>, request: Request) -> laravel::Result<Page> {
+pub async fn article(Params(slug): Params<String>, request: Request) -> laravel::Result<Response> {
     let journal = journals::current(&request).await?.or_abort(404)?;
     render_article(journal, slug, None).await
 }
 
-pub async fn permanent_article(Params(id): Params<i64>) -> laravel::Result<Page> {
+pub async fn permanent_article(Params(id): Params<i64>) -> laravel::Result<Response> {
     let (journal, slug) = publication_location(id).await?;
     render_article(journal, slug, Some(id)).await
 }
 
-async fn render_article(journal: journals::Journal, slug: String, permanent: Option<i64>) -> laravel::Result<Page> {
+async fn render_article(journal: journals::Journal, slug: String, permanent: Option<i64>) -> laravel::Result<Response> {
     let mut article: Article = discovery_articles(journal.id)
         .filter(col("slug").eq(&slug))
         .first()
@@ -162,12 +163,17 @@ async fn render_article(journal: journals::Journal, slug: String, permanent: Opt
     }
     let pdf_base = permanent.map(|id| format!("/publications/{id}"));
     set_article_head(&journal, &article, slug, permanent, retraction.is_some())?;
-    Ok(inertia::render(
+    let usage = retraction.is_none().then_some(Usage::Article(article.id));
+    let page = inertia::render(
         "Article",
         props! { journal => journal, article => article, galleys => galleys,
         version => version.map(|version| format!("{}.{}", version.version_major, version.version_minor)),
         retraction => retraction, pdfBase => pdf_base },
-    ))
+    );
+    Ok(match usage {
+        Some(usage) => usage.response(page),
+        None => page.into_response(),
+    })
 }
 
 fn set_article_head(
@@ -259,20 +265,29 @@ pub async fn permanent_pdf(Params(id): Params<i64>) -> laravel::Result<Response>
 }
 
 async fn article_pdf(journal: i64, slug: String) -> laravel::Result<Response> {
-    let (proof, galley): (Option<String>, Option<String>) = readable_articles(journal)
-        .filter(col("slug").eq(slug))
-        .select(("final_pdf_path", galleys::primary_path().alias("galley_path")))
-        .first()
-        .await?
-        .or_abort(404)?;
-    if let Some(path) = galley {
-        return galleys::serve(&path);
+    let (manuscript, proof, galley_path, galley): (i64, Option<String>, Option<String>, Option<i64>) =
+        readable_articles(journal)
+            .filter(col("slug").eq(slug))
+            .select((
+                "id",
+                "final_pdf_path",
+                galleys::primary("file_path").alias("galley_path"),
+                galleys::primary("id").alias("galley_id"),
+            ))
+            .first()
+            .await?
+            .or_abort(404)?;
+    let usage = Usage::Pdf { manuscript, galley };
+    if let Some(path) = galley_path {
+        return Ok(usage.response(galleys::serve(&path)?));
     }
     let path = proof.or_abort(404)?;
-    Ok(storage::response(&path)?
-        .name("article.pdf")
-        .content_type("application/pdf")
-        .with_header("cache-control", "private, no-store"))
+    Ok(usage.response(
+        storage::response(&path)?
+            .name("article.pdf")
+            .content_type("application/pdf")
+            .with_header("cache-control", "private, no-store"),
+    ))
 }
 
 pub async fn galley(Params((slug, galley)): Params<(String, i64)>, request: Request) -> laravel::Result<Response> {
@@ -286,12 +301,7 @@ pub async fn permanent_galley(Params((id, galley)): Params<(i64, i64)>) -> larav
 }
 
 async fn article_galley(journal: i64, slug: &str, galley: i64) -> laravel::Result<Response> {
-    let path = galleys::public_pdfs(journal, slug)
-        .filter(col("id").eq(galley))
-        .value::<String>("file_path")
-        .await?
-        .or_abort(404)?;
-    galleys::serve(&path)
+    galleys::public_response(galleys::public_pdfs(journal, slug), galley, false).await
 }
 
 async fn publication_location(id: i64) -> laravel::Result<(journals::Journal, String)> {

@@ -265,6 +265,39 @@ class LegacyImportTest(unittest.TestCase):
         self.assertEqual(1, failure.returncode)
         self.assertIn("confirmed two-factor accounts require --fortify-converter", failure.stderr)
 
+    def test_usage_import_rolls_up_events_without_double_counting_saved_totals(self):
+        with closing(sqlite3.connect(self.source)) as source:
+            source.executescript("""
+                CREATE TABLE manuscript_statistics (
+                    id INTEGER PRIMARY KEY, manuscript_id INTEGER, metric_type TEXT, metric_date TEXT,
+                    metric_time TEXT, access_method TEXT, session_id TEXT, user_ip TEXT
+                );
+                INSERT INTO manuscript_statistics VALUES
+                    (1, 23, 'investigation', '2023-12-01', '2023-12-01 12:00:00', 'regular', 'example-session', '192.0.2.9'),
+                    (2, 23, 'request', NULL, '2023-12-02 01:00:00', 'regular', 'example-session', '192.0.2.9'),
+                    (3, 23, 'request', '2023-12-01', '2023-12-01 12:00:00', 'crawler', NULL, NULL);
+                CREATE TABLE manuscript_statistics_aggregated (
+                    manuscript_id INTEGER, date TEXT, period_type TEXT, total_investigations INTEGER, total_requests INTEGER
+                );
+                INSERT INTO manuscript_statistics_aggregated VALUES
+                    (23, '2023-12-01', 'daily', 35, 44),
+                    (23, '2023-12-03', 'daily', 5, 8),
+                    (23, '2023-12-01', 'monthly', 40, 52);
+            """)
+        transfer = self.run_import("--output", str(self.output))
+        self.assertEqual(0, transfer.returncode, transfer.stderr)
+        report = json.loads(transfer.stdout)
+        self.assertEqual(2, report["imported_rows"]["article_usage"])
+        self.assertEqual(1, report["unported_tables_or_records"]["usage_events_excluded"])
+        self.assertEqual(1, report["unported_tables_or_records"]["non_daily_usage_rollups"])
+        with closing(sqlite3.connect(self.output / "storage/app/database.sqlite")) as bundle:
+            self.assertEqual([(23, "2023-12-01", 1, 1), (23, "2023-12-03", 5, 8)], bundle.execute(
+                "SELECT manuscript_id, date, article_views, full_text_requests FROM article_usage ORDER BY date"
+            ).fetchall())
+            self.assertIsNone(bundle.execute(
+                "SELECT name FROM sqlite_schema WHERE name = 'manuscript_statistics'"
+            ).fetchone())
+
     def test_confirmed_fortify_credentials_are_reencrypted_and_transferred(self):
         self.add_fortify_credentials()
         secrets = {

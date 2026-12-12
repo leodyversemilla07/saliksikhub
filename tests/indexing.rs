@@ -68,7 +68,9 @@ async fn record(slug: &str, doi: Option<&str>) -> laravel::Result<Record> {
 }
 
 #[laravel::test(app = indexing_app)]
-async fn harvesting_and_pubmed_export_current_articles_and_handle_retractions(app: Application) -> laravel::Result<()> {
+async fn harvesting_and_xml_exports_show_current_articles_and_handle_retractions(
+    app: Application,
+) -> laravel::Result<()> {
     let article = record("indexed", Some("10.1234/indexed")).await?;
     let identifier = format!("oai:index.example.test:manuscript:{}", article.manuscript);
     let legacy_id = format!("oai:index.example.test:publication:{}", article.publication);
@@ -90,7 +92,9 @@ async fn harvesting_and_pubmed_export_current_articles_and_handle_retractions(ap
     app.get("/api/oai?verb=ListMetadataFormats")
         .await
         .assert_ok()
-        .assert_see("oai_dc");
+        .assert_see("oai_dc")
+        .assert_see_html("<metadataPrefix>jats</metadataPrefix>")
+        .assert_see("https://journals.example.test/api/oai/jats.xsd");
     app.get("/api/oai?verb=ListRecords&metadataPrefix=oai_dc&from=2026-12-06")
         .await
         .assert_see_html("code=\"noRecordsMatch\"");
@@ -125,6 +129,35 @@ async fn harvesting_and_pubmed_export_current_articles_and_handle_retractions(ap
         .await
         .assert_status(404);
 
+    let jats = format!("/api/jats/publications/{}", article.publication);
+    app.get(&jats)
+        .await
+        .assert_ok()
+        .assert_see_html(&format!(
+            "<journal-id journal-id-type=\"publisher-id\">{}</journal-id>",
+            article.journal
+        ))
+        .assert_see_html("<article-title>Research &amp; development</article-title>")
+        .assert_see_html("<article-id pub-id-type=\"doi\">10.1234/indexed</article-id>")
+        .assert_see_html("<abstract><p>A &lt; B</p></abstract>");
+    app.get(format!("/api/jats/issue/{}", article.issue))
+        .await
+        .assert_ok()
+        .assert_json_path("count", 1);
+    app.post("/api/jats/batch")
+        .json(json!({"publication_ids": [article.publication]}))
+        .await
+        .assert_ok()
+        .assert_see_html("<surname>Santos</surname>");
+    app.get(format!(
+        "/api/oai?verb=GetRecord&metadataPrefix=jats&identifier={identifier}"
+    ))
+    .await
+    .assert_ok()
+    .assert_see_html("xmlns:jats=\"https://jats.nlm.nih.gov/ns/publishing/1.3/\"")
+    .assert_see_html("<article-title>Research &amp; development</article-title>")
+    .assert_dont_see_html("<!DOCTYPE article");
+
     db::table("publications")
         .filter(col("id").eq(article.publication))
         .update(values! {
@@ -140,6 +173,14 @@ async fn harvesting_and_pubmed_export_current_articles_and_handle_retractions(ap
     .assert_see_html("<datestamp>2026-12-06</datestamp>")
     .assert_dont_see_html("<metadata>");
     app.get(&export).await.assert_status(404);
+    app.get(&jats).await.assert_status(404);
+    app.get(format!(
+        "/api/oai?verb=GetRecord&metadataPrefix=jats&identifier={identifier}"
+    ))
+    .await
+    .assert_ok()
+    .assert_see_html("<header status=\"deleted\">")
+    .assert_dont_see_html("<metadata>");
     app.get(&url)
         .await
         .assert_ok()
@@ -190,6 +231,114 @@ async fn harvest_pagination_keeps_the_date_and_set_filters(app: Application) -> 
     let second = app.get(format!("/api/oai?{query}")).await;
     let xml = second.assert_ok().assert_see_html("<resumptionToken/>").text();
     assert_eq!(xml.matches("<header>").count(), 2);
+    let token = token.replace("ListIdentifiers|oai_dc|", "ListRecords|jats|");
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("verb", "ListRecords")
+        .append_pair("resumptionToken", &token)
+        .finish();
+    let xml = app.get(format!("/api/oai?{query}")).await.assert_ok().text();
+    assert_eq!(xml.matches("<article-title>").count(), 2);
+    assert!(!xml.contains("<dc:title>"));
+    Ok(())
+}
+
+#[laravel::test(app = indexing_app)]
+async fn usage_reports_count_successful_public_requests_and_scope_exports(app: Application) -> laravel::Result<()> {
+    use laravel::http::Method;
+    use laravel::storage;
+    use laravel::time::Timestamp;
+
+    app.travel_to("2026-12-12T18:00:00Z".parse::<Timestamp>()?);
+    let _disk = storage::fake("local")?;
+    let indexed = record("counted", None).await?;
+    let other = record("other", None).await?;
+    let outside = User::factory().create().await?;
+    let editor = User::factory().create().await?;
+    db::table("journal_user")
+        .insert(values! { journal_id: indexed.journal, user_id: editor.id, role: "managing_editor" })
+        .await?;
+    let path = "galleys/counted.pdf";
+    storage::disk("local")?.put(path, "%PDF-1.4\n%%EOF\n").await?;
+    let galley = db::table("galleys")
+        .insert_get_id(
+            values! {
+                publication_id: indexed.publication, label: "PDF", mime_type: "application/pdf", file_path: path,
+                is_approved: true, download_count: 10_i64,
+            },
+            "id",
+        )
+        .await?;
+    let permanent = format!("/publications/{}", indexed.manuscript);
+    let pdf = format!("{permanent}/pdf");
+    app.get("/manuscripts/counted").await.assert_ok();
+    app.get(&permanent).await.assert_ok();
+    app.get(&permanent).header("sec-purpose", "prefetch").await.assert_ok();
+    app.get(&permanent)
+        .header("user-agent", "TestCrawler/1.0")
+        .await
+        .assert_ok();
+    app.get(format!("/publications/{}", other.manuscript)).await.assert_ok();
+    app.request(Method::HEAD, &pdf).await.assert_ok();
+    app.get(&pdf).header("range", "bytes=4-8").await.assert_status(206);
+    app.get(&pdf).header("range", "bytes=0-8").await.assert_status(206);
+    app.get(format!("/galleys/{galley}/download")).await.assert_ok();
+    app.get(&pdf).header("range", "bytes=99999-").await.assert_status(416);
+    let direct = format!("{permanent}/galleys/{galley}");
+    db::table("galleys")
+        .filter(col("id").eq(galley))
+        .update(values! { file_path: "galleys/missing.pdf" })
+        .await?;
+    app.get(&direct).await.assert_status(404);
+    db::table("galleys")
+        .filter(col("id").eq(galley))
+        .update(values! { file_path: path })
+        .await?;
+    let private = format!(
+        "/editor/manuscripts/{}/versions/{}/galleys/{galley}",
+        indexed.manuscript, indexed.publication
+    );
+    app.get(&private).acting_as(&editor).await.assert_ok();
+    db::table("publications")
+        .filter(col("id").eq(indexed.publication))
+        .update(values! { version_stage: "retracted", status: "declined" })
+        .await?;
+    app.get(&permanent).await.assert_ok();
+    app.get(&direct).await.assert_status(404);
+
+    app.get("/statistics").acting_as(&outside).await.assert_status(403);
+    let range = "start_date=2026-12-12&end_date=2026-12-12";
+    app.get(format!("/statistics?{range}"))
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("UsageReport")
+        .equals("totals.article_views", 2)
+        .equals("totals.full_text_requests", 2)
+        .equals("monthly.2026-12.article_views", 2)
+        .equals("articles.0.id", indexed.manuscript)
+        .missing("articles.1");
+    app.get(format!("/statistics/manuscripts/{}/export?{range}", other.manuscript))
+        .acting_as(&editor)
+        .await
+        .assert_status(404);
+    app.get("/statistics?start_date=2026-12-13&end_date=2026-12-12")
+        .acting_as(&editor)
+        .await
+        .assert_status(422);
+    db::table("manuscripts")
+        .filter(col("id").eq(indexed.manuscript))
+        .update(values! { title: "=Research" })
+        .await?;
+    app.get(format!("/statistics/export?{range}"))
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_header("content-type", "text/csv; charset=utf-8")
+        .assert_header("cache-control", "private, no-store")
+        .assert_see_html("\"'=Research\",2,2");
+    app.assert_database_has("galleys", json!({"id": galley, "download_count": 12}))
+        .await;
     Ok(())
 }
 

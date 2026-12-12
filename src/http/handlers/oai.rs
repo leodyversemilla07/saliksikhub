@@ -4,6 +4,7 @@ use laravel::db::{self, col};
 use laravel::prelude::*;
 use laravel::time::civil::Date;
 
+use super::jats;
 use super::metadata::{self, ArticleMetadata, escape, text};
 use crate::config::services::Harvesting;
 
@@ -28,15 +29,40 @@ impl ProtocolError {
             Self::BadVerb => ("badVerb", "Supply one supported verb."),
             Self::BadArgument => ("badArgument", "The request contains illegal or missing arguments."),
             Self::BadResumptionToken => ("badResumptionToken", "The continuation token is invalid."),
-            Self::CannotDisseminateFormat => ("cannotDisseminateFormat", "This repository supports oai_dc."),
+            Self::CannotDisseminateFormat => ("cannotDisseminateFormat", "This repository supports oai_dc and jats."),
             Self::IdDoesNotExist => ("idDoesNotExist", "The record does not exist in this repository."),
             Self::NoRecordsMatch => ("noRecordsMatch", "No records match these arguments."),
         }
     }
 }
 
+#[derive(Clone, Copy)]
+enum Format {
+    DublinCore,
+    Jats,
+}
+
+impl Format {
+    fn parse(prefix: &str) -> Result<Self, ProtocolError> {
+        match prefix {
+            "oai_dc" => Ok(Self::DublinCore),
+            "jats" => Ok(Self::Jats),
+            "" => Err(ProtocolError::BadArgument),
+            _ => Err(ProtocolError::CannotDisseminateFormat),
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::DublinCore => "oai_dc",
+            Self::Jats => "jats",
+        }
+    }
+}
+
 struct Harvest {
     cursor: i64,
+    format: Format,
     from: Option<Date>,
     until: Option<Date>,
     set: String,
@@ -48,10 +74,19 @@ impl Harvest {
             allowed(args, &["resumptionToken"])?;
             let invalid = ProtocolError::BadResumptionToken;
             let parts: Vec<_> = token.split('|').collect();
-            let [token_verb, cursor, from, until, set] = parts.as_slice() else {
-                return Err(invalid);
+            let (token_verb, format, cursor, from, until, set) = match *parts.as_slice() {
+                [verb, prefix, cursor, from, until, set] => (
+                    verb,
+                    Format::parse(prefix).map_err(|_| ProtocolError::BadResumptionToken)?,
+                    cursor,
+                    from,
+                    until,
+                    set,
+                ),
+                [verb, cursor, from, until, set] => (verb, Format::DublinCore, cursor, from, until, set),
+                _ => return Err(invalid),
             };
-            if *token_verb != verb {
+            if token_verb != verb {
                 return Err(invalid);
             }
             let cursor = cursor
@@ -59,19 +94,19 @@ impl Harvest {
                 .ok()
                 .filter(|cursor| *cursor > 0)
                 .ok_or(ProtocolError::BadResumptionToken)?;
-            return Self::new(cursor, from, until, set).map_err(|_| ProtocolError::BadResumptionToken);
+            return Self::new(cursor, format, from, until, set).map_err(|_| ProtocolError::BadResumptionToken);
         }
         allowed(args, &["metadataPrefix", "from", "until", "set"])?;
-        prefix(args)?;
+        let format = Format::parse(value(args, "metadataPrefix"))?;
         for key in ["from", "until", "set"] {
             if args.get(key).is_some_and(String::is_empty) {
                 return Err(ProtocolError::BadArgument);
             }
         }
-        Self::new(0, value(args, "from"), value(args, "until"), value(args, "set"))
+        Self::new(0, format, value(args, "from"), value(args, "until"), value(args, "set"))
     }
 
-    fn new(cursor: i64, from: &str, until: &str, set: &str) -> Result<Self, ProtocolError> {
+    fn new(cursor: i64, format: Format, from: &str, until: &str, set: &str) -> Result<Self, ProtocolError> {
         let from = day(from)?;
         let until = day(until)?;
         if from.zip(until).is_some_and(|(from, until)| from > until) {
@@ -79,6 +114,7 @@ impl Harvest {
         }
         Ok(Self {
             cursor,
+            format,
             from,
             until,
             set: set.to_owned(),
@@ -87,7 +123,8 @@ impl Harvest {
 
     fn token(&self, verb: &str, cursor: i64) -> String {
         format!(
-            "{verb}|{cursor}|{}|{}|{}",
+            "{verb}|{}|{cursor}|{}|{}|{}",
+            self.format.prefix(),
             self.from.map(|date| date.to_string()).unwrap_or_default(),
             self.until.map(|date| date.to_string()).unwrap_or_default(),
             self.set
@@ -207,7 +244,18 @@ async fn execute(
             {
                 return Ok(Err(ProtocolError::IdDoesNotExist));
             }
-            xml.push_str(&format!("<ListMetadataFormats><metadataFormat><metadataPrefix>oai_dc</metadataPrefix><schema>{NAMESPACE}oai_dc.xsd</schema><metadataNamespace>{DC}</metadataNamespace></metadataFormat></ListMetadataFormats>"));
+            xml.push_str("<ListMetadataFormats>");
+            for (format, schema, namespace) in [
+                (Format::DublinCore, format!("{NAMESPACE}oai_dc.xsd"), DC),
+                (Format::Jats, jats::schema_url(), jats::NAMESPACE),
+            ] {
+                xml.push_str("<metadataFormat>");
+                text(&mut xml, "metadataPrefix", format.prefix());
+                text(&mut xml, "schema", &schema);
+                text(&mut xml, "metadataNamespace", namespace);
+                xml.push_str("</metadataFormat>");
+            }
+            xml.push_str("</ListMetadataFormats>");
         }
         "ListSets" => {
             if let Err(error) = allowed(args, &[]) {
@@ -229,9 +277,12 @@ async fn execute(
             xml.push_str("</ListSets>");
         }
         "GetRecord" => {
-            if let Err(error) = allowed(args, &["identifier", "metadataPrefix"]).and_then(|()| prefix(args)) {
-                return Ok(Err(error));
-            }
+            let format = match allowed(args, &["identifier", "metadataPrefix"])
+                .and_then(|()| Format::parse(value(args, "metadataPrefix")))
+            {
+                Ok(format) => format,
+                Err(error) => return Ok(Err(error)),
+            };
             let identifier = value(args, "identifier");
             if identifier.is_empty() {
                 return Ok(Err(ProtocolError::BadArgument));
@@ -240,7 +291,7 @@ async fn execute(
                 return Ok(Err(ProtocolError::IdDoesNotExist));
             };
             xml.push_str("<GetRecord>");
-            write_record(&mut xml, &record, identifier, true);
+            write_record(&mut xml, &record, identifier, Some(format));
             xml.push_str("</GetRecord>");
         }
         "ListRecords" | "ListIdentifiers" => {
@@ -281,7 +332,7 @@ async fn execute(
                     &mut xml,
                     record,
                     &format!("oai:{repository}:manuscript:{}", record.id),
-                    verb == "ListRecords",
+                    (verb == "ListRecords").then_some(harvest.format),
                 );
             }
             if records.len() > PAGE {
@@ -296,8 +347,8 @@ async fn execute(
     Ok(Ok(xml))
 }
 
-fn write_record(xml: &mut String, record: &ArticleMetadata, identifier: &str, with_metadata: bool) {
-    if with_metadata {
+fn write_record(xml: &mut String, record: &ArticleMetadata, identifier: &str, format: Option<Format>) {
+    if format.is_some() {
         xml.push_str("<record>");
     }
     xml.push_str(if record.retracted() {
@@ -310,39 +361,48 @@ fn write_record(xml: &mut String, record: &ArticleMetadata, identifier: &str, wi
     text(xml, "setSpec", "articles");
     text(xml, "setSpec", &format!("journal:{}", record.journal_id));
     xml.push_str("</header>");
-    if with_metadata && !record.retracted() {
-        xml.push_str(&format!(r#"<metadata><oai_dc:dc xmlns:oai_dc="{DC}" xmlns:dc="http://purl.org/dc/elements/1.1/" xsi:schemaLocation="{DC} {NAMESPACE}oai_dc.xsd">"#));
-        text(xml, "dc:title", &record.title);
-        for author in record.authors() {
-            text(xml, "dc:creator", &author);
+    if let Some(format) = format {
+        if !record.retracted() {
+            xml.push_str("<metadata>");
+            match format {
+                Format::DublinCore => write_dublin_core(xml, record),
+                Format::Jats => jats::harvest(xml, record),
+            }
+            xml.push_str("</metadata>");
         }
-        for term in record
-            .keywords
-            .split(',')
-            .map(str::trim)
-            .filter(|term| !term.is_empty())
-        {
-            text(xml, "dc:subject", term);
-        }
-        text(xml, "dc:description", &record.summary);
-        text(xml, "dc:source", &record.journal);
-        text(xml, "dc:publisher", &record.publisher);
-        if let Some(date) = record.published {
-            text(xml, "dc:date", &date.to_string());
-        }
-        if let Some(language) = &record.language {
-            text(xml, "dc:language", language);
-        }
-        text(xml, "dc:type", "Text");
-        text(xml, "dc:identifier", &metadata::resource_url(record.id));
-        if let Some(doi) = &record.doi {
-            text(xml, "dc:identifier", &format!("doi:{doi}"));
-        }
-        xml.push_str("</oai_dc:dc></metadata>");
-    }
-    if with_metadata {
         xml.push_str("</record>");
     }
+}
+
+fn write_dublin_core(xml: &mut String, record: &ArticleMetadata) {
+    xml.push_str(&format!(r#"<oai_dc:dc xmlns:oai_dc="{DC}" xmlns:dc="http://purl.org/dc/elements/1.1/" xsi:schemaLocation="{DC} {NAMESPACE}oai_dc.xsd">"#));
+    text(xml, "dc:title", &record.title);
+    for author in record.authors() {
+        text(xml, "dc:creator", &author);
+    }
+    for term in record
+        .keywords
+        .split(',')
+        .map(str::trim)
+        .filter(|term| !term.is_empty())
+    {
+        text(xml, "dc:subject", term);
+    }
+    text(xml, "dc:description", &record.summary);
+    text(xml, "dc:source", &record.journal);
+    text(xml, "dc:publisher", &record.publisher);
+    if let Some(date) = record.published {
+        text(xml, "dc:date", &date.to_string());
+    }
+    if let Some(language) = &record.language {
+        text(xml, "dc:language", language);
+    }
+    text(xml, "dc:type", "Text");
+    text(xml, "dc:identifier", &metadata::resource_url(record.id));
+    if let Some(doi) = &record.doi {
+        text(xml, "dc:identifier", &format!("doi:{doi}"));
+    }
+    xml.push_str("</oai_dc:dc>");
 }
 
 async fn find_record(repository: &str, identifier: &str) -> laravel::Result<Option<ArticleMetadata>> {
@@ -377,14 +437,6 @@ fn allowed(args: &Arguments, keys: &[&str]) -> Result<(), ProtocolError> {
 
 fn value<'a>(args: &'a Arguments, key: &str) -> &'a str {
     args.get(key).map_or("", String::as_str)
-}
-
-fn prefix(args: &Arguments) -> Result<(), ProtocolError> {
-    match value(args, "metadataPrefix") {
-        "oai_dc" => Ok(()),
-        "" => Err(ProtocolError::BadArgument),
-        _ => Err(ProtocolError::CannotDisseminateFormat),
-    }
 }
 
 fn day(value: &str) -> Result<Option<Date>, ProtocolError> {

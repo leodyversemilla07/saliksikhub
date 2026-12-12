@@ -6,6 +6,7 @@ use laravel::validation::ValidRequest;
 use serde::Serialize;
 
 use super::{editorial, journals, publication_versions, publications};
+use crate::http::middleware::record_usage::Usage;
 use crate::models::User;
 
 const PDF: &str = "application/pdf";
@@ -158,37 +159,59 @@ pub(super) fn public_pdfs(journal: i64, slug: &str) -> db::Builder {
 }
 
 pub async fn view(Params(id): Params<i64>, request: Request) -> laravel::Result<Response> {
-    serve(&linked_pdf(id, &request).await?)
+    linked_pdf(id, &request, false).await
 }
 
 pub async fn download(Params(id): Params<i64>, request: Request) -> laravel::Result<Response> {
-    let path = linked_pdf(id, &request).await?;
-    Ok(storage::disk("local")?
-        .download(&path)?
-        .name("article.pdf")
-        .content_type(PDF)
-        .with_header("cache-control", "private, no-store"))
+    linked_pdf(id, &request, true).await
 }
 
-async fn linked_pdf(id: i64, request: &Request) -> laravel::Result<String> {
+async fn linked_pdf(id: i64, request: &Request, download: bool) -> laravel::Result<Response> {
     let journal = journals::current(request).await?.or_abort(404)?;
     let active = publications::readable_articles(journal.id).select(["current_publication_id"]);
-    approved_pdfs()
-        .filter(col("id").eq(id) & col("publication_id").is_in(active))
-        .value("file_path")
-        .await?
-        .or_abort(404)
+    public_response(
+        approved_pdfs().filter(col("publication_id").is_in(active)),
+        id,
+        download,
+    )
+    .await
 }
 
-pub(super) fn primary_path() -> db::Builder {
+pub(super) async fn public_response(query: db::Builder, galley: i64, download: bool) -> laravel::Result<Response> {
+    let manuscript = db::table("publications")
+        .filter(col("publications.id").eq(col("galleys.publication_id")))
+        .select(["manuscript_id"]);
+    let (path, manuscript): (String, i64) = query
+        .filter(col("id").eq(galley))
+        .select(("file_path", manuscript.alias("manuscript_id")))
+        .first()
+        .await?
+        .or_abort(404)?;
+    Ok(Usage::Pdf {
+        manuscript,
+        galley: Some(galley),
+    }
+    .response(file_response(&path, download)?))
+}
+
+pub(super) fn primary(column: &str) -> db::Builder {
     ordered(approved_pdfs().filter(col("publication_id").eq(col("manuscripts.current_publication_id"))))
-        .select(["file_path"])
+        .select([column])
         .limit(1)
 }
 
 pub(super) fn serve(path: &str) -> laravel::Result<Response> {
-    Ok(storage::disk("local")?
-        .response(path)?
+    file_response(path, false)
+}
+
+fn file_response(path: &str, download: bool) -> laravel::Result<Response> {
+    let disk = storage::disk("local")?;
+    let file = if download {
+        disk.download(path)?
+    } else {
+        disk.response(path)?
+    };
+    Ok(file
         .name("article.pdf")
         .content_type(PDF)
         .with_header("cache-control", "private, no-store"))

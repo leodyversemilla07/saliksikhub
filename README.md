@@ -15,10 +15,11 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
   scheduled releases, and public retraction notices
 - Administration for institutions, journals, issues, and journal memberships
 - Article DOI deposits through Crossref and DataCite, OAI-PMH harvesting, and
-  PubMed XML exports
+  JATS and PubMed XML exports
+- Journal and article usage reports with CSV exports
 
-Additional galley formats, JATS harvesting, usage reports, payments,
-subscriptions, and the production data transfer remain part of the migration.
+Additional galley formats, COUNTER/SUSHI reporting, payments, subscriptions,
+and the production data transfer remain part of the migration.
 
 ## Run locally
 
@@ -93,16 +94,32 @@ record queue acceptance. Confirm processing in Crossref using the batch ID.
 DataCite registration is recorded when the agency reports the DOI as findable.
 [Crossref deposit guide](https://www.crossref.org/documentation/register-maintain-records/direct-deposit-xml/https-post/)
 
-Harvest Dublin Core metadata through `/api/oai?verb=Identify`. Use
+Harvest Dublin Core (`oai_dc`) or JATS 1.3 (`jats`) metadata through
+`/api/oai?verb=Identify`. Use
 `OAI_REPOSITORY_IDENTIFIER` to preserve the repository identifier across domain
 changes, and `OAI_ADMIN_EMAIL` for the repository contact. Indexed records use
 stable manuscript identifiers and expose retractions as deleted records.
+
+The JATS API exports current article metadata and abstracts at
+`/api/jats/publications/{publication}`. Append `/download` for an attachment.
+Use `/api/jats/issue/{issue}` or POST `{"publication_ids": [42, 43]}` to
+`/api/jats/batch` to receive individual JATS XML documents. [JATS 1.3 publishing standard](https://jats.nlm.nih.gov/publishing/1.3/)
 
 PubMed XML is available at `/api/pubmed/publications/{publication}` and
 `/api/pubmed/issue/{issue}`. Use the publication version ID for article exports.
 Append `/download` to an article export for an attachment, or POST
 `{"publication_ids": [42, 43]}` to `/api/pubmed/batch`. XML export requires a
 publication date and journal ISSN. [PubMed article DTD](https://www.ncbi.nlm.nih.gov/entrez/query/static/PubMed.dtd)
+
+## Usage reports
+
+Verified editors can open **Usage reports** from the editorial queue. Filter
+by date to see monthly journal activity, drill into an article, or export CSV.
+New counts are grouped by UTC day. They count successful article requests and
+PDF requests, including a PDF range request that starts at byte zero. Obvious
+crawler requests and prefetches are excluded. The app stores aggregate counts
+without reader identifiers. Legacy imports use raw events where available and
+fall back to saved daily totals, including historical full-text formats.
 
 ## Transfer legacy data
 

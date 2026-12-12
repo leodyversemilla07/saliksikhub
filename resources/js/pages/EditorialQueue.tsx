@@ -18,9 +18,14 @@ export default function EditorialQueue({
         <JournalLayout journal={journal} title="Editorial manuscripts">
             <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
                 <h1 className="font-serif text-5xl">Editorial manuscripts</h1>
-                <Link className="text-sm underline" href="/editor/issues">
-                    Manage issues
-                </Link>
+                <div className="flex gap-4 text-sm">
+                    <Link className="underline" href="/editor/issues">
+                        Manage issues
+                    </Link>
+                    <Link className="underline" href="/statistics">
+                        Usage reports
+                    </Link>
+                </div>
             </div>
             {!manuscripts.length && <p className="text-muted-foreground">No manuscripts on this page.</p>}
             <div className="grid gap-4">

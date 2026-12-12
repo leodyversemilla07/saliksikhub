@@ -5,8 +5,9 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, cms_admin, decisions, editorial,
     galleys, install, issues, journals, member_admin, menus, notifications, production, publication_versions,
-    publications, reviews, search_index, session, submissions, themes,
+    publications, reviews, search_index, session, submissions, themes, usage,
 };
+use crate::http::middleware::record_usage::track;
 
 use super::account;
 
@@ -84,6 +85,10 @@ pub fn routes(route: &mut Router) {
             route.put("/admin/announcements/{id}", announcement_admin::update);
             route.delete("/admin/announcements/{id}", announcement_admin::destroy);
             route.get("/editor", editorial::index);
+            route.get("/statistics", usage::index);
+            route.get("/statistics/export", usage::export);
+            route.get("/statistics/manuscripts/{id}", usage::show);
+            route.get("/statistics/manuscripts/{id}/export", usage::export_article);
             route.get("/editor/issues", issues::index);
             route.get("/editor/issues/create", issues::create);
             route.post("/editor/issues", issues::store);
@@ -198,14 +203,16 @@ pub fn routes(route: &mut Router) {
     route.get("/archives", publications::archives);
     route.get("/current", publications::current);
     route.get("/issues/{slug}", publications::issue);
-    route.get("/manuscripts/{slug}/pdf", publications::pdf);
-    route.get("/manuscripts/{slug}/galleys/{galley}", publications::galley);
-    route.get("/galleys/{id}/view", galleys::view);
-    route.get("/galleys/{id}/download", galleys::download);
-    route.get("/manuscripts/{slug}", publications::article);
-    route.get("/publications/{id}", publications::permanent_article);
-    route.get("/publications/{id}/pdf", publications::permanent_pdf);
-    route.get("/publications/{id}/galleys/{galley}", publications::permanent_galley);
+    route.middleware(track).group(|route| {
+        route.get("/manuscripts/{slug}/pdf", publications::pdf);
+        route.get("/manuscripts/{slug}/galleys/{galley}", publications::galley);
+        route.get("/galleys/{id}/view", galleys::view);
+        route.get("/galleys/{id}/download", galleys::download);
+        route.get("/manuscripts/{slug}", publications::article);
+        route.get("/publications/{id}", publications::permanent_article);
+        route.get("/publications/{id}/pdf", publications::permanent_pdf);
+        route.get("/publications/{id}/galleys/{galley}", publications::permanent_galley);
+    });
     route.get("/search", publications::search);
 
     route.fallback(async || laravel::abort(404));

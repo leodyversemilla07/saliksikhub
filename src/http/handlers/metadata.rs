@@ -1,6 +1,7 @@
 use laravel::db::{self, col};
 use laravel::prelude::*;
 use laravel::time::{Timestamp, civil::Date};
+use laravel::validation::Valid;
 
 use super::publications;
 
@@ -114,6 +115,52 @@ pub(crate) fn released() -> db::Builder {
             col("manuscripts.updated_at").alias("manuscript_updated"),
             col("publications.updated_at").alias("version_updated"),
         ])
+}
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct ExportBatch {
+    publication_ids: Vec<i64>,
+}
+
+fn exportable() -> db::Builder {
+    released().filter(col("publications.version_stage").is_null() | col("publications.version_stage").ne("retracted"))
+}
+
+pub(super) async fn export_article(publication: i64) -> laravel::Result<ArticleMetadata> {
+    exportable()
+        .filter(col("publications.id").eq(publication))
+        .first()
+        .await?
+        .or_abort(404)
+}
+
+pub(super) async fn export_issue(issue: i64) -> laravel::Result<Vec<ArticleMetadata>> {
+    let articles: Vec<_> = exportable()
+        .filter(col("article_issue.id").eq(issue))
+        .order_by("manuscripts.id")
+        .get()
+        .await?;
+    (!articles.is_empty()).then_some(articles).or_abort(404)
+}
+
+pub(super) async fn export_batch(Valid(input): Valid<ExportBatch>) -> laravel::Result<Vec<ArticleMetadata>> {
+    let mut ids = input.publication_ids;
+    if !(1..=100).contains(&ids.len()) || ids.iter().any(|id| *id <= 0) {
+        return Err(laravel::abort_with(
+            422,
+            "Choose between 1 and 100 valid publication IDs.",
+        ));
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let expected = ids.len();
+    let articles: Vec<_> = exportable()
+        .filter(col("publications.id").is_in(ids))
+        .order_by("publications.id")
+        .get()
+        .await?;
+    (articles.len() == expected).then_some(articles).or_abort(404)
 }
 
 pub(crate) fn resource_url(id: i64) -> String {

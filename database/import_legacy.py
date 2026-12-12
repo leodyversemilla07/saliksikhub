@@ -1,8 +1,9 @@
 """Rehearse or bundle a SaliksikHub PHP SQLite snapshot for the Rust app."""
 
 import argparse
+from collections import Counter
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import filecmp
 import json
 import os
@@ -27,6 +28,7 @@ RUNTIME_TABLES = {
     "failed_jobs", "password_reset_tokens",
 }
 REQUIRED_SOURCE_TABLES = {"institutions", "journals", "users", "issues", "manuscripts"}
+LEGACY_USAGE_TABLES = {"manuscript_statistics", "manuscript_statistics_aggregated"}
 FORTIFY_COLUMNS = {"two_factor_secret", "two_factor_recovery_codes", "two_factor_confirmed_at"}
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 BCRYPT = re.compile(r"\$2[aby]\$(?:0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}")
@@ -309,13 +311,69 @@ def link_publications(destination):
     return snapshots
 
 
+def import_usage(source, destination, source_tables, legacy_zone, omitted):
+    insert_daily = """
+        INSERT INTO article_usage (manuscript_id, date, article_views, full_text_requests)
+        VALUES (?, ?, ?, ?) ON CONFLICT(manuscript_id, date) DO NOTHING
+    """
+    raw = "manuscript_statistics"
+    if raw in source_tables:
+        fields = columns(source, raw)
+        selected = [identifier(field) for field in
+                    ("manuscript_id", "metric_type", "metric_date", "metric_time", "accessed_at", "access_method")
+                    if field in fields]
+        counts = Counter()
+        excluded = 0
+        for event in source.execute(f"SELECT {', '.join(selected)} FROM {raw}"):
+            row = dict(event)
+            kind = row.get("metric_type")
+            if kind not in ("investigation", "request") or row.get("access_method") in ("machine", "crawler"):
+                excluded += 1
+                continue
+            try:
+                if day := row.get("metric_date"):
+                    day = date.fromisoformat(day).isoformat()
+                else:
+                    day = timestamp(row.get("metric_time") or row.get("accessed_at"), legacy_zone)[:10]
+                manuscript = row["manuscript_id"]
+                if not isinstance(manuscript, int) or manuscript < 1:
+                    raise ValueError("invalid manuscript ID")
+                counts[manuscript, day, kind] += 1
+            except (KeyError, TypeError, ValueError, OverflowError):
+                excluded += 1
+        keys = sorted({(manuscript, day) for manuscript, day, _ in counts})
+        destination.executemany(insert_daily, (
+            (manuscript, day, counts[manuscript, day, "investigation"], counts[manuscript, day, "request"])
+            for manuscript, day in keys
+        ))
+        if excluded:
+            omitted["usage_events_excluded"] = excluded
+
+    aggregated = "manuscript_statistics_aggregated"
+    if aggregated in source_tables:
+        totals = source.execute(f"""
+            SELECT manuscript_id, date, total_investigations, total_requests FROM {aggregated}
+            WHERE period_type = 'daily' AND (total_investigations > 0 OR total_requests > 0)
+        """)
+        try:
+            destination.executemany(insert_daily, (
+                (manuscript, date.fromisoformat(day).isoformat(), views, requests)
+                for manuscript, day, views, requests in totals
+            ))
+        except (TypeError, ValueError) as error:
+            raise ImportFailure("a daily legacy usage rollup has an invalid date") from error
+        if non_daily := source.execute(f"SELECT COUNT(*) FROM {aggregated} WHERE period_type <> 'daily'").fetchone()[0]:
+            omitted["non_daily_usage_rollups"] = non_daily
+    return count(destination, "article_usage")
+
+
 def import_rows(source, destination, legacy_zone, uploads, converter):
     source_tables = tables(source)
     missing = REQUIRED_SOURCE_TABLES - source_tables
     if missing:
         raise ImportFailure("legacy schema is missing " + ", ".join(sorted(missing)))
     target_tables = tables(destination)
-    if missing := (set(TABLES) | {"user_two_factor"}) - target_tables:
+    if missing := (set(TABLES) | {"user_two_factor", "article_usage"}) - target_tables:
         raise ImportFailure("Rust template needs migrations for " + ", ".join(sorted(missing)))
     for table in sorted(target_tables - {"migrations", "expertises"}):
         if count(destination, table):
@@ -364,6 +422,8 @@ def import_rows(source, destination, legacy_zone, uploads, converter):
         imported[table] = transferred
 
     snapshots = link_publications(destination)
+    if source_tables & LEGACY_USAGE_TABLES:
+        imported["article_usage"] = import_usage(source, destination, source_tables, legacy_zone, omitted)
     confirmed, unconfirmed = import_fortify_credentials(source, destination, legacy_zone, converter)
     imported["user_two_factor"] = confirmed
     if unconfirmed:
@@ -380,7 +440,7 @@ def import_rows(source, destination, legacy_zone, uploads, converter):
     if violation := destination.execute("PRAGMA foreign_key_check").fetchone():
         raise ImportFailure(f"{violation[0]} row {violation[1]}: missing reference to {violation[2]}")
 
-    for table in sorted(source_tables - set(TABLES) - RUNTIME_TABLES):
+    for table in sorted(source_tables - set(TABLES) - RUNTIME_TABLES - LEGACY_USAGE_TABLES):
         if rows := count(source, table):
             omitted[table] = rows
     return {
