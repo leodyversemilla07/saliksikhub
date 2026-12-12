@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 TABLES = (
     "institutions", "journals", "users", "platform_settings", "journal_user",
     "journal_pages", "journal_page_sections", "journal_menus", "announcements",
-    "issues", "manuscripts", "publications", "reviews", "editorial_decisions", "manuscript_revisions",
+    "issues", "manuscripts", "publications", "galleys", "reviews", "editorial_decisions", "manuscript_revisions",
     "notifications", "expertises", "expertise_user",
 )
 RUNTIME_TABLES = {
@@ -136,6 +136,12 @@ def adapt_row(table, row, destination_columns, legacy_zone, uploads):
         terms = json.loads(keywords)
         if isinstance(terms, list) and all(isinstance(term, str) for term in terms):
             result["keywords"] = ", ".join(terms)
+    elif table == "galleys":
+        result["remote_url"] = (row.get("remote_url") or "").strip() or None
+        if not result["remote_url"] and not row.get("deleted_at") and (key := row.get("file_path")):
+            if not key.startswith("galleys/"):
+                raise ImportFailure("a galley path is outside the galleys directory")
+            uploads.copy(key)
 
     for column, value in result.items():
         if value is not None and destination_columns[column].lower() == "datetime":
@@ -263,6 +269,14 @@ def link_publications(destination):
         WHERE p.final_pdf_path IS NULL AND p.status = 'published'
             AND p.deleted_at IS NULL AND p.version_stage <> 'retracted'
             AND EXISTS (SELECT 1 FROM manuscripts m WHERE m.current_publication_id = p.id)
+    """)
+    destination.execute("""
+        UPDATE manuscripts AS m SET current_publication_id = (
+            SELECT id FROM publications p WHERE p.manuscript_id = m.id
+                AND p.status IN ('draft', 'queued') AND p.deleted_at IS NULL
+            ORDER BY version_major DESC, version_minor DESC, id DESC LIMIT 1
+        )
+        WHERE m.current_publication_id IS NULL AND m.status = 'ready_for_publication'
     """)
     destination.execute("""
         UPDATE manuscripts AS m SET title = COALESCE(p.title, m.title),

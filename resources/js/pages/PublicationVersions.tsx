@@ -20,18 +20,30 @@ type Version = Metadata & {
     date_published: string | null;
 };
 
+type Galley = {
+    id: number;
+    publication_id: number;
+    label: string;
+    locale: string;
+    is_approved: boolean;
+};
+
 export default function PublicationVersions({
     journal,
     manuscript,
     versions,
+    galleys,
     currentVersion,
+    firstRelease,
     page,
     lastPage,
 }: {
     journal: Journal;
     manuscript: Metadata & { id: number; title: string };
     versions: Version[];
+    galleys: Galley[];
     currentVersion: number | null;
+    firstRelease: boolean;
     page: number;
     lastPage: number;
 }) {
@@ -40,64 +52,202 @@ export default function PublicationVersions({
     return (
         <JournalLayout journal={journal} title="Publication versions">
             <div className="grid max-w-3xl gap-6">
-                <Link href={manuscriptUrl} className="w-fit text-sm underline">
-                    Back to manuscript
+                <Link
+                    href={firstRelease ? `${manuscriptUrl}/prepare-publication` : manuscriptUrl}
+                    className="w-fit text-sm underline"
+                >
+                    {firstRelease ? 'Back to publication preparation' : 'Back to manuscript'}
                 </Link>
                 <div>
                     <h1 className="font-serif text-4xl">Publication versions</h1>
                     <p className="mt-2 text-muted-foreground">{manuscript.title}</p>
                 </div>
-                <Card>
-                    <CardHeader>
-                        <CardTitle>Draft a correction</CardTitle>
-                    </CardHeader>
-                    <CardContent>
-                        <MetadataForm url={versionsUrl} data={manuscript} />
-                    </CardContent>
-                </Card>
-                {versions.map((version) => (
-                    <Card key={version.id}>
+                {firstRelease ? (
+                    currentVersion === null && (
+                        <Form action={`${versionsUrl}/initial`} method="post">
+                            {({ processing }) => (
+                                <Button type="submit" disabled={processing}>
+                                    Prepare first version
+                                </Button>
+                            )}
+                        </Form>
+                    )
+                ) : (
+                    <Card>
                         <CardHeader>
-                            <div className="flex flex-wrap items-center gap-2">
-                                <CardTitle>
-                                    Version {version.version_major}.{version.version_minor}
-                                </CardTitle>
-                                <Badge variant="secondary" className="capitalize">
-                                    {version.version_stage.replaceAll('_', ' ')}
-                                </Badge>
-                                <Badge variant="outline" className="capitalize">
-                                    {version.status}
-                                </Badge>
-                                {currentVersion === version.id && <Badge>Current</Badge>}
-                            </div>
-                            {version.date_published && (
-                                <p className="text-sm text-muted-foreground">{version.date_published}</p>
-                            )}
+                            <CardTitle>Draft a correction</CardTitle>
                         </CardHeader>
-                        <CardContent className="grid gap-4">
-                            {version.status === 'draft' ? (
-                                <>
-                                    <MetadataForm url={`${versionsUrl}/${version.id}`} data={version} editing />
-                                    <Form action={`${versionsUrl}/${version.id}/publish`} method="post">
-                                        {({ processing }) => (
-                                            <Button type="submit" disabled={processing}>
-                                                Publish version
-                                            </Button>
-                                        )}
-                                    </Form>
-                                </>
-                            ) : (
-                                <>
-                                    <p className="font-medium">{version.title}</p>
-                                    <p className="whitespace-pre-wrap text-sm">{version.summary}</p>
-                                </>
-                            )}
+                        <CardContent>
+                            <MetadataForm url={versionsUrl} data={manuscript} />
                         </CardContent>
                     </Card>
-                ))}
+                )}
+                {versions.map((version) => {
+                    const versionUrl = `${versionsUrl}/${version.id}`;
+                    const files = galleys.filter((galley) => galley.publication_id === version.id);
+                    const draft = firstRelease
+                        ? currentVersion === version.id && ['draft', 'queued'].includes(version.status)
+                        : version.status === 'draft';
+                    const pending = files.some((galley) => !galley.is_approved);
+                    return (
+                        <Card key={version.id}>
+                            <CardHeader>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <CardTitle>
+                                        Version {version.version_major}.{version.version_minor}
+                                    </CardTitle>
+                                    <Badge variant="secondary" className="capitalize">
+                                        {version.version_stage.replaceAll('_', ' ')}
+                                    </Badge>
+                                    <Badge variant="outline" className="capitalize">
+                                        {version.status}
+                                    </Badge>
+                                    {currentVersion === version.id && (
+                                        <Badge>{firstRelease ? 'First release' : 'Current'}</Badge>
+                                    )}
+                                </div>
+                                {version.date_published && (
+                                    <p className="text-sm text-muted-foreground">{version.date_published}</p>
+                                )}
+                            </CardHeader>
+                            <CardContent className="grid gap-4">
+                                {draft && !firstRelease ? (
+                                    <MetadataForm url={versionUrl} data={version} editing />
+                                ) : (
+                                    !draft && (
+                                        <>
+                                            <p className="font-medium">{version.title}</p>
+                                            <p className="whitespace-pre-wrap text-sm">{version.summary}</p>
+                                        </>
+                                    )
+                                )}
+                                {(draft || files.length > 0) && (
+                                    <GalleyFiles url={`${versionUrl}/galleys`} files={files} draft={draft} />
+                                )}
+                                {draft && pending && (
+                                    <p className="text-sm text-muted-foreground">
+                                        Approve or remove pending PDFs before publishing.
+                                    </p>
+                                )}
+                                {draft && !firstRelease && (
+                                    <Form
+                                        action={`${versionUrl}/publish`}
+                                        method="post"
+                                        errorBag={`publish-${version.id}`}
+                                    >
+                                        {({ errors, processing }) => (
+                                            <div className="grid gap-2">
+                                                {errors.galleys && (
+                                                    <p className="text-sm text-destructive" role="alert">
+                                                        {errors.galleys}
+                                                    </p>
+                                                )}
+                                                <Button
+                                                    type="submit"
+                                                    className="w-fit"
+                                                    disabled={processing || pending}
+                                                >
+                                                    Publish version
+                                                </Button>
+                                            </div>
+                                        )}
+                                    </Form>
+                                )}
+                            </CardContent>
+                        </Card>
+                    );
+                })}
                 <PageNavigation page={page} lastPage={lastPage} url={(number) => `${versionsUrl}?page=${number}`} />
             </div>
         </JournalLayout>
+    );
+}
+
+function GalleyFiles({ url, files, draft }: { url: string; files: Galley[]; draft: boolean }) {
+    return (
+        <section className="grid gap-3 border-t pt-4">
+            <h3 className="font-medium">Publication PDFs</h3>
+            {files.length > 0 && (
+                <ul className="divide-y">
+                    {files.map((file) => {
+                        const fileUrl = `${url}/${file.id}`;
+                        return (
+                            <li key={file.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                                <a href={fileUrl} className="underline" hrefLang={file.locale}>
+                                    {file.label}
+                                </a>
+                                {draft && (
+                                    <>
+                                        <Badge variant="outline">
+                                            {file.is_approved ? 'Approved' : 'Pending approval'}
+                                        </Badge>
+                                        {!file.is_approved && (
+                                            <Form
+                                                action={`${fileUrl}/approve`}
+                                                method="post"
+                                                options={{ preserveScroll: true }}
+                                            >
+                                                {({ processing }) => (
+                                                    <Button
+                                                        type="submit"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        disabled={processing}
+                                                    >
+                                                        Approve PDF
+                                                    </Button>
+                                                )}
+                                            </Form>
+                                        )}
+                                        <Form action={fileUrl} method="delete" options={{ preserveScroll: true }}>
+                                            {({ processing }) => (
+                                                <Button type="submit" variant="ghost" size="sm" disabled={processing}>
+                                                    Remove PDF
+                                                </Button>
+                                            )}
+                                        </Form>
+                                    </>
+                                )}
+                            </li>
+                        );
+                    })}
+                </ul>
+            )}
+            {draft && (
+                <Form
+                    action={url}
+                    method="post"
+                    className="grid gap-3"
+                    errorBag={url}
+                    options={{ preserveScroll: true }}
+                    resetOnSuccess
+                >
+                    {({ errors, processing }) => (
+                        <>
+                            <AccountField
+                                name="label"
+                                label="PDF label"
+                                required
+                                maxLength={50}
+                                defaultValue="PDF"
+                                error={errors.label}
+                            />
+                            <AccountField
+                                name="file"
+                                label="PDF file (up to 20 MB)"
+                                type="file"
+                                required
+                                accept="application/pdf"
+                                error={errors.file}
+                            />
+                            <Button type="submit" variant="outline" className="w-fit" disabled={processing}>
+                                Upload PDF
+                            </Button>
+                        </>
+                    )}
+                </Form>
+            )}
+        </section>
     );
 }
 

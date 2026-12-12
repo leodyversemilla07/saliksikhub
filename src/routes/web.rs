@@ -4,8 +4,8 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, cms_admin, decisions, editorial,
-    install, issues, journals, member_admin, menus, notifications, production, publication_versions, publications,
-    reviews, search_index, session, submissions, themes,
+    galleys, install, issues, journals, member_admin, menus, notifications, production, publication_versions,
+    publications, reviews, search_index, session, submissions, themes,
 };
 
 use super::account;
@@ -105,6 +105,10 @@ pub fn routes(route: &mut Router) {
             route.post("/editor/manuscripts/{id}/prepare-publication", production::publish);
             route.get("/editor/manuscripts/{id}/versions", publication_versions::index);
             route.post("/editor/manuscripts/{id}/versions", publication_versions::store);
+            route.post(
+                "/editor/manuscripts/{id}/versions/initial",
+                publication_versions::prepare_initial,
+            );
             route.put(
                 "/editor/manuscripts/{id}/versions/{version}",
                 publication_versions::update,
@@ -112,6 +116,21 @@ pub fn routes(route: &mut Router) {
             route.post(
                 "/editor/manuscripts/{id}/versions/{version}/publish",
                 publication_versions::publish,
+            );
+            route
+                .post("/editor/manuscripts/{id}/versions/{version}/galleys", galleys::store)
+                .middleware(LimitUploads::megabytes(21));
+            route.get(
+                "/editor/manuscripts/{id}/versions/{version}/galleys/{galley}",
+                galleys::preview,
+            );
+            route.post(
+                "/editor/manuscripts/{id}/versions/{version}/galleys/{galley}/approve",
+                galleys::approve,
+            );
+            route.delete(
+                "/editor/manuscripts/{id}/versions/{version}/galleys/{galley}",
+                galleys::destroy,
             );
             route.get("/editor/manuscripts/{id}/decision", decisions::show);
             route.post("/editor/manuscripts/{id}/decision", decisions::store);
@@ -168,6 +187,9 @@ pub fn routes(route: &mut Router) {
     route.get("/current", publications::current);
     route.get("/issues/{slug}", publications::issue);
     route.get("/manuscripts/{slug}/pdf", publications::pdf);
+    route.get("/manuscripts/{slug}/galleys/{galley}", publications::galley);
+    route.get("/galleys/{id}/view", galleys::view);
+    route.get("/galleys/{id}/download", galleys::download);
     route.get("/manuscripts/{slug}", publications::article);
     route.get("/search", publications::search);
 

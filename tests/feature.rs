@@ -647,6 +647,21 @@ async fn accepted_manuscripts_need_the_authors_proof_approval_before_publication
         .acting_as(&author)
         .await
         .assert_redirect_to(&author_url);
+    let versions = format!("{edit}/versions");
+    app.get(&versions)
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("firstRelease", true);
+    app.post(format!("{versions}/initial"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.post(format!("{versions}/initial"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.assert_database_count("publications", 1).await;
     app.post(format!("{edit}/prepare-publication"))
         .acting_as(&editor)
         .form(publication)
@@ -664,7 +679,6 @@ async fn accepted_manuscripts_need_the_authors_proof_approval_before_publication
         .assert_ok()
         .assert_header("content-type", "application/pdf");
 
-    let versions = format!("{edit}/versions");
     let correction = [
         ("title", "Corrected article"),
         ("summary", "Corrected abstract"),
@@ -727,9 +741,153 @@ async fn accepted_manuscripts_need_the_authors_proof_approval_before_publication
 }
 
 #[laravel::test]
+async fn pdf_galleys_follow_the_approved_current_version_and_its_access_rules(app: Application) -> laravel::Result<()> {
+    use laravel::db::col;
+    use laravel::http::client::Attachment;
+    use laravel::storage;
+
+    let _disk = storage::fake("local")?;
+    let journal = journal("primary").await?;
+    let editor = cms_editor(journal).await?;
+    let author = User::factory().create().await?;
+    let original = "%PDF-1.4\nOriginal proof\n%%EOF";
+    let updated = "%PDF-1.4\nCorrected galley\n%%EOF";
+    storage::disk("local")?.put("manuscripts/proof.pdf", original).await?;
+    let manuscript = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                journal_id: journal, user_id: author.id, title: "Research article", slug: "research",
+                abstract: "Study abstract", authors: "A. Santos", keywords: "research", status: "published",
+                final_pdf_path: "manuscripts/proof.pdf",
+            },
+            "id",
+        )
+        .await?;
+    let versions = format!("/editor/manuscripts/{manuscript}/versions");
+    let correction = [
+        ("title", "Corrected article"),
+        ("summary", "Abstract"),
+        ("keywords", "research"),
+    ];
+    app.post(&versions)
+        .acting_as(&editor)
+        .form(correction)
+        .await
+        .assert_redirect_to(&versions);
+    let draft = db::table("publications").filter(col("manuscript_id").eq(manuscript) & col("status").eq("draft"));
+    let version: i64 = draft.value("id").await?.unwrap();
+    let upload = format!("{versions}/{version}/galleys");
+    app.post(&upload)
+        .acting_as(&editor)
+        .form([("label", "PDF")])
+        .attach("file", Attachment::from_data(b"Not a PDF".to_vec(), "fake.pdf"))
+        .await
+        .assert_invalid(&["file"]);
+    app.post(&upload)
+        .acting_as(&editor)
+        .form([("label", "Corrected PDF")])
+        .attach(
+            "file",
+            Attachment::from_data(updated.as_bytes().to_vec(), "corrected.pdf"),
+        )
+        .await
+        .assert_redirect_to(&versions);
+
+    let galley = db::table("galleys").filter(col("publication_id").eq(version));
+    let (file, path): (i64, String) = galley.clone().select(["id", "file_path"]).first().await?.unwrap();
+    let preview = format!("{upload}/{file}");
+    let article = "/manuscripts/research";
+    let canonical = format!("{article}/pdf");
+    let public = format!("{article}/galleys/{file}");
+    let linked_pdf = format!("/galleys/{file}/download");
+    let publish = format!("{versions}/{version}/publish");
+    app.get(&versions)
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("galleys.0.label", "Corrected PDF")
+        .equals("galleys.0.is_approved", false);
+    app.get(&preview).acting_as(&author).await.assert_status(403);
+    assert_eq!(app.get(&preview).acting_as(&editor).await.assert_ok().text(), updated);
+    app.get(&public).await.assert_status(404);
+    app.get(&linked_pdf).await.assert_status(404);
+    app.post(&publish).acting_as(&editor).await.assert_invalid(&["galleys"]);
+    app.post(format!("{preview}/approve"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.get(&public).await.assert_status(404);
+    assert_eq!(app.get(&canonical).await.assert_ok().text(), original);
+
+    app.post(&publish)
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.delete(&preview).acting_as(&editor).await.assert_status(404);
+    app.get(article)
+        .await
+        .assert_inertia()
+        .equals("article.has_pdf", true)
+        .equals("version", "1.1")
+        .equals("galleys.0.label", "Corrected PDF");
+    assert_eq!(app.get(&canonical).await.assert_ok().text(), updated);
+    let download = app.get(&public).await;
+    download
+        .assert_ok()
+        .assert_header("content-type", "application/pdf")
+        .assert_header("cache-control", "private, no-store");
+    assert_eq!(download.text(), updated);
+    assert_eq!(app.get(&linked_pdf).await.assert_ok().text(), updated);
+
+    app.post(&versions)
+        .acting_as(&editor)
+        .form(correction)
+        .await
+        .assert_redirect_to(&versions);
+    let inherited_version: i64 = draft.value("id").await?.unwrap();
+    let (inherited, inherited_path, approved): (i64, String, bool) = db::table("galleys")
+        .filter(col("publication_id").eq(inherited_version))
+        .select(["id", "file_path", "is_approved"])
+        .first()
+        .await?
+        .unwrap();
+    assert!(approved);
+    assert_eq!(inherited_path, path);
+    app.delete(format!("{versions}/{inherited_version}/galleys/{inherited}"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    assert_eq!(app.get(&public).await.assert_ok().text(), updated);
+
+    db::table("publications")
+        .filter(col("id").eq(version))
+        .update(values! { access_status: "embargo", embargo_date: "2099-01-01" })
+        .await?;
+    app.get(article)
+        .await
+        .assert_inertia()
+        .equals("article.has_pdf", false)
+        .equals("galleys", json!([]));
+    app.get(&canonical).await.assert_status(404);
+    app.get(&public).await.assert_status(404);
+    app.get(&linked_pdf).await.assert_status(404);
+    db::table("publications")
+        .filter(col("id").eq(version))
+        .update(values! { embargo_date: "2000-01-01" })
+        .await?;
+    assert_eq!(app.get(&public).await.assert_ok().text(), updated);
+    Ok(())
+}
+
+#[laravel::test]
 async fn first_release_can_use_an_imported_draft_without_opening_restricted_access(
     app: Application,
 ) -> laravel::Result<()> {
+    use laravel::db::col;
+    use laravel::http::client::Attachment;
+    use laravel::storage;
+
+    let _disk = storage::fake("local")?;
     let journal = journal("primary").await?;
     let editor = cms_editor(journal).await?;
     let author = User::factory().create().await?;
@@ -746,7 +904,7 @@ async fn first_release_can_use_an_imported_draft_without_opening_restricted_acce
     let version = db::table("publications")
         .insert_get_id(
             values! {
-                manuscript_id: manuscript, title: "Earlier draft title", access_status: "restricted",
+                manuscript_id: manuscript, title: "Earlier draft title", access_status: "restricted", status: "queued",
             },
             "id",
         )
@@ -755,16 +913,45 @@ async fn first_release_can_use_an_imported_draft_without_opening_restricted_acce
         .filter(db::col("id").eq(manuscript))
         .update(values! { current_publication_id: version })
         .await?;
-    let path = format!("/editor/manuscripts/{manuscript}/prepare-publication");
+    let editor_url = format!("/editor/manuscripts/{manuscript}");
+    let versions = format!("{editor_url}/versions");
+    let galleys = format!("{versions}/{version}/galleys");
+    app.post(&galleys)
+        .acting_as(&editor)
+        .form([("label", "PDF")])
+        .attach(
+            "file",
+            Attachment::from_data(b"%PDF-1.4\n%%EOF".to_vec(), "article.pdf"),
+        )
+        .await
+        .assert_redirect_to(&versions);
+    let galley: i64 = db::table("galleys")
+        .filter(col("publication_id").eq(version))
+        .value("id")
+        .await?
+        .unwrap();
+    let public = format!("/manuscripts/approved-article/galleys/{galley}");
+    let path = format!("{editor_url}/prepare-publication");
+    let metadata = [
+        ("doi", "10.1234/approved-article"),
+        ("volume", "1"),
+        ("issue", "1"),
+        ("page_range", "1–5"),
+        ("publication_date", "2026-12-12"),
+    ];
     app.post(&path)
         .acting_as(&editor)
-        .form([
-            ("doi", "10.1234/approved-article"),
-            ("volume", "1"),
-            ("issue", "1"),
-            ("page_range", "1–5"),
-            ("publication_date", "2026-12-12"),
-        ])
+        .form(metadata)
+        .await
+        .assert_invalid(&["galleys"]);
+    app.post(format!("{galleys}/{galley}/approve"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.get(&public).await.assert_status(404);
+    app.post(&path)
+        .acting_as(&editor)
+        .form(metadata)
         .await
         .assert_redirect_to(&path);
     app.assert_database_count("publications", 1).await;
@@ -781,6 +968,7 @@ async fn first_release_can_use_an_imported_draft_without_opening_restricted_acce
         .assert_inertia()
         .equals("article.has_pdf", false);
     app.get("/manuscripts/approved-article/pdf").await.assert_status(404);
+    app.get(&public).await.assert_status(404);
     Ok(())
 }
 

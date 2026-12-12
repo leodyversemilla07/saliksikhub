@@ -6,6 +6,7 @@ pub mod catalog_admin;
 pub mod cms_admin;
 pub mod decisions;
 pub mod editorial;
+pub mod galleys;
 pub mod install;
 pub mod issues;
 pub mod journals;

@@ -53,6 +53,13 @@ export default function Production({
                 <p className="mt-6 text-muted-foreground">The author must approve the proof before publication.</p>
             )}
             {manuscript.status === 'ready_for_publication' && (
+                <p className="mt-6 text-sm">
+                    <Link href={`${path}/versions`} className="underline">
+                        Manage publication PDFs
+                    </Link>
+                </p>
+            )}
+            {manuscript.status === 'ready_for_publication' && (
                 <Form action={`${path}/prepare-publication`} method="post" className="mt-8 grid max-w-xl gap-5">
                     {({ errors, processing }) => (
                         <>
@@ -67,6 +74,11 @@ export default function Production({
                                 required
                                 error={errors.publication_date}
                             />
+                            {errors.galleys && (
+                                <p className="text-sm text-destructive" role="alert">
+                                    {errors.galleys}
+                                </p>
+                            )}
                             <Button type="submit" disabled={processing} className="w-fit">
                                 Publish manuscript
                             </Button>

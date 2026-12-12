@@ -1,13 +1,14 @@
 use laravel::db::{self, col};
 use laravel::head::{self, Head, OgType, schema::Thing};
+use laravel::http::{IntoResponse, Response};
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use laravel::storage::{self, FileResponse};
+use laravel::storage;
 use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::json;
 
-use super::journals;
+use super::{galleys, journals};
 
 #[derive(db::FromRow, Serialize)]
 struct Issue {
@@ -106,7 +107,13 @@ pub async fn article(Params(slug): Params<String>, request: Request) -> laravel:
     } else {
         None
     };
-    if article.has_pdf {
+    let galleys = match article.current_publication_id {
+        Some(version) => galleys::reader_galleys(journal.id, &slug, version).await?,
+        None => Vec::new(),
+    };
+    if !galleys.is_empty() {
+        article.has_pdf = true;
+    } else if article.has_pdf {
         article.has_pdf = readable_articles(journal.id)
             .filter(col("id").eq(article.id))
             .exists()
@@ -115,7 +122,8 @@ pub async fn article(Params(slug): Params<String>, request: Request) -> laravel:
     set_article_head(&journal, &article, slug)?;
     Ok(inertia::render(
         "Article",
-        props! { journal => journal, article => article, version => version.map(|(major, minor)| format!("{major}.{minor}")) },
+        props! { journal => journal, article => article, galleys => galleys,
+        version => version.map(|(major, minor)| format!("{major}.{minor}")) },
     ))
 }
 
@@ -179,16 +187,32 @@ fn set_article_head(journal: &journals::Journal, article: &Article, slug: String
     Ok(())
 }
 
-pub async fn pdf(Params(slug): Params<String>, request: Request) -> laravel::Result<FileResponse> {
+pub async fn pdf(Params(slug): Params<String>, request: Request) -> laravel::Result<Response> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    let path = readable_articles(journal.id)
-        .filter(col("slug").eq(slug) & col("final_pdf_path").is_not_null())
-        .value::<String>("final_pdf_path")
+    let (proof, galley): (Option<String>, Option<String>) = readable_articles(journal.id)
+        .filter(col("slug").eq(slug))
+        .select(("final_pdf_path", galleys::primary_path().alias("galley_path")))
+        .first()
         .await?
         .or_abort(404)?;
+    if let Some(path) = galley {
+        return galleys::serve(&path);
+    }
+    let path = proof.or_abort(404)?;
     Ok(storage::response(&path)?
         .name("article.pdf")
-        .content_type("application/pdf"))
+        .content_type("application/pdf")
+        .with_header("cache-control", "private, no-store"))
+}
+
+pub async fn galley(Params((slug, galley)): Params<(String, i64)>, request: Request) -> laravel::Result<Response> {
+    let journal = journals::current(&request).await?.or_abort(404)?;
+    let path = galleys::public_pdfs(journal.id, &slug)
+        .filter(col("id").eq(galley))
+        .value::<String>("file_path")
+        .await?
+        .or_abort(404)?;
+    galleys::serve(&path)
 }
 
 pub async fn search(Query(filters): Query<SearchFilters>, request: Request) -> laravel::Result<Page> {
@@ -284,7 +308,7 @@ fn active_publications() -> db::Builder {
         .select(["id"])
 }
 
-fn readable_articles(journal: i64) -> db::Builder {
+pub(super) fn readable_articles(journal: i64) -> db::Builder {
     let open = active_publications().filter(
         col("access_status").eq("open")
             | (col("access_status").eq("embargo") & col("embargo_date").le(laravel::now().date())),

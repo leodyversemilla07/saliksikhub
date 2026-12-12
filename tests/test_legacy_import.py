@@ -192,12 +192,30 @@ class LegacyImportTest(unittest.TestCase):
                     (53, 23, 1, 0, 'published', 'published', 'open', 'Original title', '["original"]'),
                     (54, 23, 1, 1, 'corrected', 'published', 'subscription', 'Corrected title', '["new","terms"]'),
                     (55, 23, 1, 2, 'corrected', 'draft', 'subscription', 'Unpublished draft', NULL);
+                CREATE TABLE galleys (
+                    id INTEGER PRIMARY KEY, publication_id INTEGER, label TEXT, locale TEXT, mime_type TEXT,
+                    file_path TEXT, remote_url TEXT, is_approved INTEGER, sequence INTEGER,
+                    download_count INTEGER, last_downloaded_at TEXT, deleted_at TEXT
+                );
+                INSERT INTO galleys VALUES
+                    (73, 53, 'PDF', 'en', 'application/pdf', 'galleys/23/53/article.pdf', '', 1, 1,
+                        18, '2023-12-01 12:00:00', NULL),
+                    (74, 54, 'HTML', 'en', 'text/html', 'galleys/23/54/article.html', NULL, 1, 1, 0, NULL, NULL),
+                    (75, 54, 'Remote PDF', 'en', 'application/pdf', '', 'https://journal.test/paper.pdf', 1, 2, 0, NULL, NULL),
+                    (76, 55, 'Draft PDF', 'fil', 'application/pdf', 'galleys/23/55/draft.pdf', NULL, 0, 1,
+                        0, NULL, '2023-12-01 12:00:00');
                 UPDATE manuscripts SET current_publication_id = 54;
             """)
+        files = {"galleys/23/53/article.pdf": b"%PDF-1.7\nOriginal", "galleys/23/54/article.html": b"<p>Article</p>"}
+        for key, contents in files.items():
+            upload = self.objects / key
+            upload.parent.mkdir(parents=True, exist_ok=True)
+            upload.write_bytes(contents)
         transfer = self.run_import("--output", str(self.output))
         self.assertEqual(0, transfer.returncode, transfer.stderr)
         report = json.loads(transfer.stdout)
         self.assertEqual(3, report["imported_rows"]["publications"])
+        self.assertEqual(4, report["imported_rows"]["galleys"])
         self.assertEqual(0, report["publication_snapshots_created"])
         with closing(sqlite3.connect(self.output / "storage/app/database.sqlite")) as bundle:
             self.assertEqual(("Corrected title", "new, terms", 54), bundle.execute(
@@ -208,6 +226,19 @@ class LegacyImportTest(unittest.TestCase):
                 (54, "subscription", "manuscripts/final.pdf"),
                 (55, "subscription", None),
             ], bundle.execute("SELECT id, access_status, final_pdf_path FROM publications ORDER BY id").fetchall())
+            self.assertEqual([
+                (73, 53, "en", 1, None, 18, "2023-12-01T04:00:00+00:00", None),
+                (74, 54, "en", 1, None, 0, None, None),
+                (75, 54, "en", 1, "https://journal.test/paper.pdf", 0, None, None),
+                (76, 55, "fil", 0, None, 0, None, "2023-12-01T04:00:00+00:00"),
+            ], bundle.execute("""
+                SELECT id, publication_id, locale, is_approved, remote_url, download_count, last_downloaded_at, deleted_at
+                FROM galleys ORDER BY id
+            """).fetchall())
+        for key, contents in files.items():
+            self.assertEqual(contents, (self.output / "storage/app/private" / key).read_bytes())
+            self.assertFalse((self.output / "storage/app/public" / key).exists())
+
     def test_rejects_path_traversal_and_preserves_two_factor_requirement(self):
         self.change_source("UPDATE users SET avatar = '../original.pdf'")
         failure = self.run_import()

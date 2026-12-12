@@ -6,11 +6,14 @@ export default function ArticlePage({
     journal,
     article,
     version,
+    galleys,
 }: {
     journal: Journal;
     article: Article;
     version: string | null;
+    galleys: { id: number; label: string; locale: string }[];
 }) {
+    const articleUrl = article.slug && `/manuscripts/${encodeURIComponent(article.slug)}`;
     return (
         <JournalLayout journal={journal} title={article.title}>
             <article className="max-w-3xl">
@@ -32,13 +35,25 @@ export default function ArticlePage({
                         </a>
                     </p>
                 )}
-                {article.has_pdf && article.slug && (
-                    <a
-                        href={`/manuscripts/${encodeURIComponent(article.slug)}/pdf`}
-                        className={buttonVariants({ variant: 'outline', className: 'mt-5' })}
-                    >
-                        Read PDF
-                    </a>
+                {article.has_pdf && articleUrl && (
+                    <div className="mt-5 flex flex-wrap gap-2">
+                        {galleys.length ? (
+                            galleys.map((galley) => (
+                                <a
+                                    key={galley.id}
+                                    href={`${articleUrl}/galleys/${galley.id}`}
+                                    hrefLang={galley.locale}
+                                    className={buttonVariants({ variant: 'outline' })}
+                                >
+                                    {galley.label}
+                                </a>
+                            ))
+                        ) : (
+                            <a href={`${articleUrl}/pdf`} className={buttonVariants({ variant: 'outline' })}>
+                                Read PDF
+                            </a>
+                        )}
+                    </div>
                 )}
                 <h2 className="mb-3 mt-8 font-serif text-3xl">Abstract</h2>
                 <p className="whitespace-pre-wrap">{article.abstract}</p>
