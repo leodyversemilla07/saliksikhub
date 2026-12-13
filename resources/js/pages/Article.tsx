@@ -17,7 +17,7 @@ export default function ArticlePage({
     journal: Journal;
     article: Article;
     version: string | null;
-    galleys: { id: number; label: string; locale: string; mime_type: string }[];
+    galleys: { id: number; label: string; locale: string; mime_type: string; external_host: string | null }[];
     retraction: { date: string | null; reason: string | null } | null;
     pdfBase: string | null;
     requiresSubscription: boolean;
@@ -25,7 +25,8 @@ export default function ArticlePage({
     showSubscriptionPlans: boolean;
 }) {
     const articleUrl = pdfBase ?? (article.slug && `/manuscripts/${encodeURIComponent(article.slug)}`);
-    const showProof = article.has_pdf && !galleys.some((galley) => galley.mime_type === 'application/pdf');
+    const showProof =
+        article.has_pdf && !galleys.some((galley) => galley.mime_type === 'application/pdf' && !galley.external_host);
     return (
         <JournalLayout journal={journal} title={article.title}>
             <article className="max-w-3xl">
@@ -54,9 +55,13 @@ export default function ArticlePage({
                                 key={galley.id}
                                 href={`${articleUrl}/galleys/${galley.id}`}
                                 hrefLang={galley.locale}
+                                referrerPolicy={galley.external_host ? 'no-referrer' : undefined}
                                 className={buttonVariants({ variant: 'outline' })}
                             >
                                 {galley.label}
+                                {galley.external_host && (
+                                    <span className="text-muted-foreground">({galley.external_host})</span>
+                                )}
                             </a>
                         ))}
                         {showProof && (

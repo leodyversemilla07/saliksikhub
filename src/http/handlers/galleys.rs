@@ -3,13 +3,15 @@ use laravel::http::{IntoResponse, Response, UploadedFile};
 use laravel::prelude::*;
 use laravel::storage;
 use laravel::validation::ValidRequest;
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use super::{editorial, journals, publication_versions, publications};
 use crate::http::middleware::record_usage::Usage;
 use crate::models::User;
 
-pub(super) const PDF: &str = "application/pdf";
+pub mod external;
+
+const PDF: &str = "application/pdf";
 const HTML: &str = "text/html";
 const XHTML: &str = "application/xhtml+xml";
 const XML: &str = "application/xml";
@@ -25,6 +27,8 @@ pub(super) struct EditorGalley {
     label: String,
     locale: String,
     is_approved: bool,
+    mime_type: String,
+    remote_url: Option<String>,
 }
 
 #[derive(db::FromRow, Serialize)]
@@ -32,7 +36,15 @@ pub(super) struct ReaderGalley {
     id: i64,
     label: String,
     locale: String,
-    pub(super) mime_type: String,
+    mime_type: String,
+    #[serde(rename = "external_host", serialize_with = "serialize_external_host")]
+    remote_url: Option<String>,
+}
+
+impl ReaderGalley {
+    pub(super) fn is_local_pdf(&self) -> bool {
+        self.mime_type == PDF && self.remote_url.is_none()
+    }
 }
 
 #[laravel::input]
@@ -58,13 +70,7 @@ pub async fn store(
     let path = form.file.store(upload_directory(version)).disk("local").await?;
     let result = db::transaction(async |_| {
         publication_versions::lock_draft(journal.id, id, version).await?;
-        let sequence = db::table("galleys")
-            .filter(col("publication_id").eq(version))
-            .max::<i64>("sequence")
-            .await?
-            .unwrap_or(0)
-            .checked_add(1)
-            .or_abort(409)?;
+        let sequence = next_sequence(version).await?;
         let now = laravel::now().timestamp();
         let filename: String = form.file.client_name().chars().take(255).collect();
         db::table("galleys")
@@ -93,13 +99,16 @@ pub async fn preview(
     let versions = publication_versions::versions(id)
         .filter(col("deleted_at").is_null())
         .filter(col("manuscript_id").is_in(publication_versions::publication_workspace(journal.id, id).select(["id"])));
-    let (path, mime): (String, String) = version_file(version, galley)
+    let (path, mime, remote): (String, String, Option<String>) = version_galley(version, galley)
         .filter(col("publication_id").is_in(versions.select(["id"])))
-        .select(["file_path", "mime_type"])
+        .select(["file_path", "mime_type", "remote_url"])
         .first()
         .await?
         .or_abort(404)?;
-    file_response(&path, &mime, false)
+    match remote {
+        Some(url) => external::redirect_input(&url),
+        None => file_response(&path, &mime, false),
+    }
 }
 
 pub async fn approve(
@@ -110,8 +119,11 @@ pub async fn approve(
     let journal = editorial::editing_journal(&user, &request).await?;
     db::transaction(async |_| {
         publication_versions::lock_draft(journal.id, id, version).await?;
-        let galley = version_file(version, galley);
-        galley.clone().exists().await?.then_some(()).or_abort(404)?;
+        let galley = version_galley(version, galley);
+        let (remote,): (Option<String>,) = galley.clone().select(["remote_url"]).first().await?.or_abort(404)?;
+        if remote.as_deref().is_some_and(|url| external::url(url).is_none()) {
+            laravel::validation::invalid!(galleys => "Update the galley link to a valid HTTPS URL before approving it.");
+        }
         galley
             .filter(col("is_approved").eq(false))
             .update(values! { is_approved: true, updated_at: laravel::now().timestamp() })
@@ -130,16 +142,24 @@ pub async fn destroy(
     let journal = editorial::editing_journal(&user, &request).await?;
     let remove = db::transaction(async |_| {
         publication_versions::lock_draft(journal.id, id, version).await?;
-        let galley = version_file(version, galley);
-        let path = galley.clone().value::<String>("file_path").await?.or_abort(404)?;
+        let galley = version_galley(version, galley);
+        let (path, remote): (String, Option<String>) = galley
+            .clone()
+            .select(["file_path", "remote_url"])
+            .first()
+            .await?
+            .or_abort(404)?;
         let now = laravel::now().timestamp();
         galley.update(values! { deleted_at: now, updated_at: now }).await?;
-        let owned = path.starts_with(&format!("{}/", upload_directory(version)));
+        let owned = remote.is_none() && path.starts_with(&format!("{}/", upload_directory(version)));
+        if !owned {
+            return Ok(None);
+        }
         let shared = db::table("galleys")
             .filter(col("file_path").eq(&path) & col("deleted_at").is_null())
             .exists()
             .await?;
-        Ok((owned && !shared).then_some(path))
+        Ok((!shared).then_some(path))
     })
     .await?;
     if let Some(path) = remove {
@@ -149,8 +169,16 @@ pub async fn destroy(
 }
 
 pub(super) async fn editor_files(versions: Vec<i64>) -> laravel::Result<Vec<EditorGalley>> {
-    ordered(files().filter(col("publication_id").is_in(versions)))
-        .select(["id", "publication_id", "label", "locale", "is_approved"])
+    ordered(galleys().filter(col("publication_id").is_in(versions)))
+        .select([
+            "id",
+            "publication_id",
+            "label",
+            "locale",
+            "is_approved",
+            "mime_type",
+            "remote_url",
+        ])
         .get()
         .await
 }
@@ -161,18 +189,23 @@ pub(super) async fn reader_galleys(
     version: i64,
     subscriber: bool,
 ) -> laravel::Result<Vec<ReaderGalley>> {
-    public_files(journal, slug, subscriber)
+    let files: Vec<ReaderGalley> = public_files(journal, slug, subscriber)
         .filter(col("publication_id").eq(version))
-        .select(["id", "label", "locale", "mime_type"])
+        .select(["id", "label", "locale", "mime_type", "remote_url"])
         .get()
-        .await
+        .await?;
+    Ok(files
+        .into_iter()
+        .filter(|file| {
+            file.remote_url
+                .as_deref()
+                .is_none_or(|url| external::url(url).is_some())
+        })
+        .collect())
 }
 
 pub(super) fn public_files(journal: i64, slug: &str, subscriber: bool) -> db::Builder {
-    let active = publications::readable_articles(journal, subscriber)
-        .filter(col("slug").eq(slug))
-        .select(["current_publication_id"]);
-    ordered(approved_files().filter(col("publication_id").is_in(active)))
+    ordered(accessible_galleys(journal, Some(slug), subscriber))
 }
 
 pub async fn view(Params(id): Params<i64>, request: Request) -> laravel::Result<Response> {
@@ -186,25 +219,27 @@ pub async fn download(Params(id): Params<i64>, request: Request) -> laravel::Res
 async fn linked_file(id: i64, request: &Request, download: bool) -> laravel::Result<Response> {
     let journal = journals::current(request).await?.or_abort(404)?;
     let subscriber = crate::subscriptions::can_read(journal.id, request).await?;
-    let active = publications::readable_articles(journal.id, subscriber).select(["current_publication_id"]);
-    public_response(
-        approved_files().filter(col("publication_id").is_in(active)),
-        id,
-        download,
-    )
-    .await
+    public_response(accessible_galleys(journal.id, None, subscriber), id, download).await
 }
 
 pub(super) async fn public_response(query: db::Builder, galley: i64, download: bool) -> laravel::Result<Response> {
     let manuscript = db::table("publications")
         .filter(col("publications.id").eq(col("galleys.publication_id")))
         .select(["manuscript_id"]);
-    let (path, mime, manuscript): (String, String, i64) = query
+    let (path, mime, manuscript, remote): (String, String, i64, Option<String>) = query
         .filter(col("id").eq(galley))
-        .select(("file_path", "mime_type", manuscript.alias("manuscript_id")))
+        .select((
+            "file_path",
+            "mime_type",
+            manuscript.alias("manuscript_id"),
+            "remote_url",
+        ))
         .first()
         .await?
         .or_abort(404)?;
+    if let Some(url) = remote {
+        return external::redirect_input(&url);
+    }
     Ok(Usage::FullText {
         manuscript,
         galley: Some(galley),
@@ -213,10 +248,11 @@ pub(super) async fn public_response(query: db::Builder, galley: i64, download: b
 }
 
 pub(super) fn primary(column: &str) -> db::Builder {
-    ordered(
-        approved_files()
-            .filter(col("mime_type").eq(PDF) & col("publication_id").eq(col("manuscripts.current_publication_id"))),
-    )
+    ordered(approved_galleys().filter(
+        col("mime_type").eq(PDF)
+            & col("remote_url").is_null()
+            & col("publication_id").eq(col("manuscripts.current_publication_id")),
+    ))
     .select([column])
     .limit(1)
 }
@@ -263,7 +299,7 @@ fn file_response(path: &str, mime: &str, download: bool) -> laravel::Result<Resp
 
 pub(super) async fn copy_approved(active: i64, draft: i64) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
-    let source = approved_files()
+    let source = approved_galleys()
         .filter(col("publication_id").eq(active))
         .select([db::raw!("{draft}")])
         .add_select([
@@ -273,6 +309,7 @@ pub(super) async fn copy_approved(active: i64, draft: i64) -> laravel::Result<()
             "mime_type",
             "file_size",
             "original_filename",
+            "remote_url",
             "is_approved",
             "sequence",
         ])
@@ -287,6 +324,7 @@ pub(super) async fn copy_approved(active: i64, draft: i64) -> laravel::Result<()
                 "mime_type",
                 "file_size",
                 "original_filename",
+                "remote_url",
                 "is_approved",
                 "sequence",
                 "created_at",
@@ -299,7 +337,7 @@ pub(super) async fn copy_approved(active: i64, draft: i64) -> laravel::Result<()
 }
 
 pub(super) async fn require_approved(version: i64) -> laravel::Result<()> {
-    if files()
+    if galleys()
         .filter(col("publication_id").eq(version) & col("is_approved").eq(false))
         .exists()
         .await?
@@ -313,18 +351,48 @@ fn ordered(query: db::Builder) -> db::Builder {
     query.order_by("sequence").order_by("id")
 }
 
-fn files() -> db::Builder {
+fn galleys() -> db::Builder {
+    let local = col("mime_type").is_in(FORMATS) & col("remote_url").is_null() & col("file_path").ne("");
+    let external = col("remote_url").is_not_null();
+    db::table("galleys").filter(col("deleted_at").is_null() & (local | external))
+}
+
+fn approved_galleys() -> db::Builder {
+    galleys().filter(col("is_approved").eq(true))
+}
+
+fn version_galley(version: i64, galley: i64) -> db::Builder {
+    galleys().filter(col("publication_id").eq(version) & col("id").eq(galley))
+}
+
+fn accessible_galleys(journal: i64, slug: Option<&str>, subscriber: bool) -> db::Builder {
+    let versions = |access| {
+        publications::readable_articles(journal, access)
+            .when_some(slug, |query, slug| query.filter(col("slug").eq(slug)))
+            .select(["current_publication_id"])
+    };
+    let files = approved_galleys().filter(col("publication_id").is_in(versions(subscriber)));
+    if subscriber {
+        return files.filter(col("remote_url").is_null() | col("publication_id").is_in(versions(false)));
+    }
+    files
+}
+
+fn serialize_external_host<S: Serializer>(url: &Option<String>, serializer: S) -> Result<S::Ok, S::Error> {
+    url.as_deref()
+        .and_then(external::url)
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .serialize(serializer)
+}
+
+async fn next_sequence(version: i64) -> laravel::Result<i64> {
     db::table("galleys")
-        .filter(col("mime_type").is_in(FORMATS) & col("remote_url").is_null())
-        .filter(col("deleted_at").is_null() & col("file_path").ne(""))
-}
-
-fn approved_files() -> db::Builder {
-    files().filter(col("is_approved").eq(true))
-}
-
-fn version_file(version: i64, galley: i64) -> db::Builder {
-    files().filter(col("publication_id").eq(version) & col("id").eq(galley))
+        .filter(col("publication_id").eq(version))
+        .max::<i64>("sequence")
+        .await?
+        .unwrap_or(0)
+        .checked_add(1)
+        .or_abort(409)
 }
 
 async fn upload_format(file: &UploadedFile) -> laravel::Result<Option<&'static str>> {

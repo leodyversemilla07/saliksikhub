@@ -30,6 +30,8 @@ type Galley = {
     label: string;
     locale: string;
     is_approved: boolean;
+    mime_type: string;
+    remote_url: string | null;
 };
 
 export default function PublicationVersions({
@@ -140,7 +142,12 @@ export default function PublicationVersions({
                                     )
                                 )}
                                 {(draft || files.length > 0) && (
-                                    <GalleyFiles url={`${versionUrl}/galleys`} files={files} draft={draft} />
+                                    <GalleyFiles
+                                        url={`${versionUrl}/galleys`}
+                                        externalUrl={`${versionUrl}/external-galleys`}
+                                        files={files}
+                                        draft={draft}
+                                    />
                                 )}
                                 {draft && <AccessForm url={versionUrl} version={version} />}
                                 {draft && pending && (
@@ -316,7 +323,17 @@ function RetractionForm({ url, current }: { url: string; current: boolean }) {
     );
 }
 
-function GalleyFiles({ url, files, draft }: { url: string; files: Galley[]; draft: boolean }) {
+function GalleyFiles({
+    url,
+    externalUrl,
+    files,
+    draft,
+}: {
+    url: string;
+    externalUrl: string;
+    files: Galley[];
+    draft: boolean;
+}) {
     return (
         <section className="grid gap-3 border-t pt-4">
             <h3 className="font-medium">Publication galleys</h3>
@@ -326,9 +343,15 @@ function GalleyFiles({ url, files, draft }: { url: string; files: Galley[]; draf
                         const fileUrl = `${url}/${file.id}`;
                         return (
                             <li key={file.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
-                                <a href={fileUrl} className="underline" hrefLang={file.locale}>
+                                <a
+                                    href={fileUrl}
+                                    className="underline"
+                                    hrefLang={file.locale}
+                                    referrerPolicy={file.remote_url ? 'no-referrer' : undefined}
+                                >
                                     {file.label}
                                 </a>
+                                {file.remote_url && <Badge variant="secondary">External link</Badge>}
                                 {draft && (
                                     <>
                                         <Badge variant="outline">
@@ -338,17 +361,25 @@ function GalleyFiles({ url, files, draft }: { url: string; files: Galley[]; draf
                                             <Form
                                                 action={`${fileUrl}/approve`}
                                                 method="post"
+                                                errorBag={`${fileUrl}/approve`}
                                                 options={{ preserveScroll: true }}
                                             >
-                                                {({ processing }) => (
-                                                    <Button
-                                                        type="submit"
-                                                        variant="outline"
-                                                        size="sm"
-                                                        disabled={processing}
-                                                    >
-                                                        Approve file
-                                                    </Button>
+                                                {({ processing, errors }) => (
+                                                    <>
+                                                        <Button
+                                                            type="submit"
+                                                            variant="outline"
+                                                            size="sm"
+                                                            disabled={processing}
+                                                        >
+                                                            Approve file
+                                                        </Button>
+                                                        {errors.galleys && (
+                                                            <p className="text-sm text-destructive" role="alert">
+                                                                {errors.galleys}
+                                                            </p>
+                                                        )}
+                                                    </>
                                                 )}
                                             </Form>
                                         )}
@@ -359,6 +390,14 @@ function GalleyFiles({ url, files, draft }: { url: string; files: Galley[]; draf
                                                 </Button>
                                             )}
                                         </Form>
+                                        {file.remote_url && (
+                                            <details className="basis-full">
+                                                <summary className="w-fit cursor-pointer underline">
+                                                    Edit external link
+                                                </summary>
+                                                <ExternalGalleyForm url={`${externalUrl}/${file.id}`} file={file} />
+                                            </details>
+                                        )}
                                     </>
                                 )}
                             </li>
@@ -399,7 +438,84 @@ function GalleyFiles({ url, files, draft }: { url: string; files: Galley[]; draf
                     )}
                 </Form>
             )}
+            {draft && (
+                <details>
+                    <summary className="w-fit cursor-pointer text-sm underline">Link an external galley</summary>
+                    <ExternalGalleyForm url={externalUrl} />
+                </details>
+            )}
         </section>
+    );
+}
+
+const externalFormats = [
+    ['application/pdf', 'PDF'],
+    ['text/html', 'HTML'],
+    ['application/xhtml+xml', 'XHTML'],
+    ['application/xml', 'XML'],
+    ['application/epub+zip', 'EPUB'],
+    ['application/x-mobipocket-ebook', 'MOBI'],
+];
+
+function ExternalGalleyForm({ url, file }: { url: string; file?: Galley }) {
+    const type = file?.mime_type === 'text/xml' ? 'application/xml' : file?.mime_type;
+    return (
+        <Form
+            action={url}
+            method={file ? 'put' : 'post'}
+            className="mt-3 grid gap-3"
+            errorBag={url}
+            options={{ preserveScroll: true }}
+            resetOnSuccess={!file}
+        >
+            {({ errors, processing }) => (
+                <>
+                    <AccountField
+                        name="label"
+                        label="Galley label"
+                        required
+                        maxLength={50}
+                        defaultValue={file?.label}
+                        error={errors.label}
+                    />
+                    <AccountField
+                        name="remote_url"
+                        type="url"
+                        label="External HTTPS URL"
+                        required
+                        maxLength={2048}
+                        defaultValue={file?.remote_url ?? ''}
+                        error={errors.remote_url}
+                    />
+                    <label className="grid gap-2 text-sm">
+                        File format
+                        <select
+                            name="mime_type"
+                            required
+                            defaultValue={type ?? 'application/pdf'}
+                            className="rounded-md border bg-background px-3 py-2"
+                        >
+                            {externalFormats.map(([mime, name]) => (
+                                <option key={mime} value={mime}>
+                                    {name}
+                                </option>
+                            ))}
+                        </select>
+                        {errors.mime_type && (
+                            <span className="text-destructive" role="alert">
+                                {errors.mime_type}
+                            </span>
+                        )}
+                    </label>
+                    <p className="text-sm text-muted-foreground">
+                        Readers can follow external links when the edition is publicly readable.
+                    </p>
+                    <Button type="submit" variant="outline" className="w-fit" disabled={processing}>
+                        {file ? 'Save link' : 'Add link'}
+                    </Button>
+                </>
+            )}
+        </Form>
     );
 }
 

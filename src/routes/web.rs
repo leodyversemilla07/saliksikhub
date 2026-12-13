@@ -172,6 +172,14 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/editor/manuscripts/{id}/versions/{version}/galleys", galleys::store)
                 .middleware(LimitUploads::megabytes(21));
+            route.post(
+                "/editor/manuscripts/{id}/versions/{version}/external-galleys",
+                galleys::external::store,
+            );
+            route.put(
+                "/editor/manuscripts/{id}/versions/{version}/external-galleys/{galley}",
+                galleys::external::update,
+            );
             route.get(
                 "/editor/manuscripts/{id}/versions/{version}/galleys/{galley}",
                 galleys::preview,

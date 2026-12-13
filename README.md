@@ -25,8 +25,8 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - PayPal Checkout and refunds for manuscript fees and prepaid subscriptions
 - Scheduled renewal reminders for individual online subscriptions
 
-Externally hosted galley links, automatic XML-to-HTML conversion, automatic
-subscription billing, and production data transfer remain part of the migration.
+Automatic XML-to-HTML conversion, automatic subscription billing, and production
+data transfer remain part of the migration.
 
 ## Run locally
 
@@ -132,6 +132,14 @@ Embed styles and images in HTML when needed. The browser blocks scripts,
 forms, and external resources in these views. XML, EPUB, and MOBI galleys
 are offered as downloads. The canonical `/pdf` endpoint serves the primary
 approved PDF or the existing PDF proof.
+
+Editors can also add or edit external HTTPS links on draft versions. Editing
+a link returns it to pending approval. Imported links use the same workflow.
+Readers only see links with a valid HTTPS destination.
+Readers can follow approved external links on open or released embargo
+editions. SaliksikHub redirects readers to the host, which controls access to
+the file. The canonical `/pdf` endpoint serves local files, and external
+redirects are excluded from full-text download counts.
 
 ## Usage reports
 

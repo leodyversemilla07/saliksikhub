@@ -2747,3 +2747,214 @@ async fn alternate_galleys_follow_version_approval_and_full_text_access(app: App
     app.get(&files[0].5).acting_as(&reader).await.assert_status(404);
     Ok(())
 }
+
+#[laravel::test]
+async fn external_galleys_only_redirect_from_approved_public_versions(app: Application) -> laravel::Result<()> {
+    use laravel::{db::col, time::Timestamp};
+
+    app.travel_to("2026-12-13T12:00:00Z".parse::<Timestamp>()?);
+    let primary = journal("external-galleys").await?;
+    let other = journal("other-publisher").await?;
+    let editor = cms_editor(primary).await?;
+    let reader = User::factory().create().await?;
+    let manuscript = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                journal_id: primary, user_id: editor.id, title: "Linked research", slug: "linked-research",
+                authors: "A. Santos", abstract: "Public abstract", keywords: "research", status: "published",
+            },
+            "id",
+        )
+        .await?;
+    let versions = format!("/editor/manuscripts/{manuscript}/versions");
+    let correction = [
+        ("title", "Linked research revised"),
+        ("summary", "Public abstract"),
+        ("keywords", "research"),
+    ];
+    app.post(&versions)
+        .acting_as(&editor)
+        .form(correction)
+        .await
+        .assert_redirect_to(&versions);
+    let versions_query = db::table("publications").filter(col("manuscript_id").eq(manuscript));
+    let version: i64 = versions_query
+        .clone()
+        .filter(col("status").eq("draft"))
+        .value("id")
+        .await?
+        .unwrap();
+    let original: i64 = versions_query
+        .clone()
+        .filter(col("status").eq("published"))
+        .value("id")
+        .await?
+        .unwrap();
+    let imported = db::table("galleys")
+        .insert_get_id(
+            values! {
+                publication_id: original, label: "Imported external PDF", locale: "en", mime_type: "application/pdf",
+                remote_url: "https://archives.example.test/legacy.pdf", is_approved: true,
+            },
+            "id",
+        )
+        .await?;
+    let article = format!("/publications/{manuscript}");
+    let imported_link = format!("{article}/galleys/{imported}");
+    app.get(&imported_link)
+        .await
+        .assert_redirect_to("https://archives.example.test/legacy.pdf");
+
+    let create = format!("{versions}/{version}/external-galleys");
+    let approval = |galley| format!("{versions}/{version}/galleys/{galley}/approve");
+    let unsecure = [
+        ("label", "External PDF"),
+        ("remote_url", "http://archive.example.test/paper.pdf"),
+        ("mime_type", "application/pdf"),
+    ];
+    app.post(&create)
+        .acting_as(&editor)
+        .form(unsecure)
+        .await
+        .assert_invalid(&["remote_url"]);
+    let with_credentials = [
+        ("label", "External PDF"),
+        ("remote_url", "https://reader@archive.example.test/paper.pdf"),
+        ("mime_type", "application/pdf"),
+    ];
+    app.post(&create)
+        .acting_as(&editor)
+        .form(with_credentials)
+        .await
+        .assert_invalid(&["remote_url"]);
+    let target = format!(
+        "https://archive.example.test/{}/paper.pdf",
+        "journal-article".repeat(20)
+    );
+    let form = [
+        ("label", "External PDF"),
+        ("remote_url", target.as_str()),
+        ("mime_type", "application/pdf"),
+    ];
+    app.post(&create).acting_as(&reader).form(form).await.assert_status(403);
+    app.post(&create)
+        .acting_as(&editor)
+        .form(form)
+        .await
+        .assert_redirect_to(&versions);
+    let query = db::table("galleys").filter(col("publication_id").eq(version));
+    let id: i64 = query.clone().value("id").await?.unwrap();
+    let link = format!("{article}/galleys/{id}");
+    let preview = format!("{versions}/{version}/galleys/{id}");
+    app.get(&link).await.assert_status(404);
+    app.get(&preview).acting_as(&reader).await.assert_status(403);
+    app.get(&preview).acting_as(&editor).await.assert_redirect_to(&target);
+    app.post(approval(id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    assert!(query.clone().value::<bool>("is_approved").await?.unwrap());
+
+    let replacement = "https://publisher.example.test/revised.pdf";
+    app.put(format!("{create}/{id}"))
+        .acting_as(&editor)
+        .form([
+            ("label", "Final external PDF"),
+            ("remote_url", replacement),
+            ("mime_type", "application/pdf"),
+        ])
+        .await
+        .assert_redirect_to(&versions);
+    assert!(!query.clone().value::<bool>("is_approved").await?.unwrap());
+    let publish = format!("{versions}/{version}/publish");
+    app.post(&publish).acting_as(&editor).await.assert_invalid(&["galleys"]);
+    app.post(approval(id))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.post(&publish)
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.get(&imported_link).await.assert_status(404);
+
+    app.get(&article)
+        .await
+        .assert_inertia()
+        .equals("article.has_pdf", false)
+        .equals("galleys.0.external_host", "publisher.example.test")
+        .missing("galleys.0.remote_url");
+    app.get(format!("{article}/pdf")).await.assert_status(404);
+    app.get(&link)
+        .await
+        .assert_redirect_to(replacement)
+        .assert_header("cache-control", "private, no-store")
+        .assert_header("referrer-policy", "no-referrer");
+    app.get(format!("/galleys/{id}/download"))
+        .await
+        .assert_redirect_to(replacement);
+    app.get(format!("/galleys/{id}/view"))
+        .with_session(json!({ "selected_journal_id": other }))
+        .await
+        .assert_status(404);
+    app.assert_database_has("galleys", json!({ "id": id, "download_count": 0 }))
+        .await;
+
+    app.post(&versions)
+        .acting_as(&editor)
+        .form(correction)
+        .await
+        .assert_redirect_to(&versions);
+    let next: i64 = versions_query
+        .clone()
+        .filter(col("status").eq("draft"))
+        .value("id")
+        .await?
+        .unwrap();
+    app.assert_database_has(
+        "galleys",
+        json!({ "publication_id": next, "remote_url": replacement, "is_approved": true }),
+    )
+    .await;
+
+    let current = versions_query.filter(col("id").eq(version));
+    current
+        .clone()
+        .update(values! { access_status: "subscription" })
+        .await?;
+    let plan = db::table("subscription_types")
+        .insert_get_id(
+            values! {
+                journal_id: primary, name: "Reader subscription", cost_minor: 0, currency: "USD",
+                duration_months: 12_i64, subscription_type: "individual",
+            },
+            "id",
+        )
+        .await?;
+    db::table("subscriptions")
+        .insert(values! {
+            subscription_type_id: plan, user_id: reader.id, status: "active",
+            date_start: "2026-12-01", date_end: "2026-12-31",
+        })
+        .await?;
+    app.get(&link).acting_as(&reader).await.assert_status(404);
+    app.get(&article)
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("galleys", json!([]));
+
+    current
+        .update(values! { access_status: "embargo", embargo_date: "2026-12-14" })
+        .await?;
+    app.get(&link).await.assert_status(404);
+    app.travel_to("2026-12-14T00:00:00Z".parse::<Timestamp>()?);
+    app.get(&link).await.assert_redirect_to(replacement);
+    app.post(format!("{versions}/{version}/retract"))
+        .acting_as(&editor)
+        .form([("reason", "Withdrawn at the authors' request.")])
+        .await
+        .assert_redirect_to(&versions);
+    app.get(&link).await.assert_status(404);
+    Ok(())
+}

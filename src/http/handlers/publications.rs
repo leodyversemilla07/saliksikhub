@@ -169,7 +169,7 @@ async fn render_article(
         article.has_pdf = false;
         article.summary.clear();
         article.keywords.clear();
-    } else if galleys.iter().any(|galley| galley.mime_type == galleys::PDF) {
+    } else if galleys.iter().any(galleys::ReaderGalley::is_local_pdf) {
         article.has_pdf = true;
     } else if article.has_pdf {
         article.has_pdf = readable_articles(journal.id, subscriber)
