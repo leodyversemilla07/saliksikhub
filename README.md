@@ -19,9 +19,10 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - Journal and article usage reports with CSV exports
 - Institution-scoped COUNTER 5.1 title and item reports through SUSHI
 - Journal subscription plans, individual access, and institutional IP access
+- Stripe Checkout for manuscript fees and imported billing history
 
-Additional galley formats, checkout and payment history, and the production data
-transfer remain part of the migration.
+Additional galley formats, subscription billing, PayPal checkout, gateway
+refunds, and the production data transfer remain part of the migration.
 
 ## Run locally
 
@@ -173,8 +174,35 @@ release. Article metadata and abstracts remain public.
 The legacy importer preserves plan and subscription IDs, dates, statuses, and
 IP ranges. Platform administrators can assign plans that lack a journal under
 **Unassigned legacy plans**. Assigning a plan makes its active grants apply to
-the chosen journal. Checkout, refunds, payment history, renewal reminders, and
-automatic billing are pending.
+the chosen journal. Subscription checkout, renewal reminders, and automatic
+billing are pending.
+
+## Manuscript fees and payment history
+
+Authors can pay a submission fee from their manuscript page and a
+publication charge once it is accepted. Each fee is optional. Set
+`SUBMISSION_FEE_MINOR` or `PUBLICATION_FEE_MINOR` to a positive integer in
+hundredths of the currency. `MANUSCRIPT_FEE_CURRENCY` accepts `USD` (the
+default) or `PHP`. Leave an amount unset to hide that fee. Payment status
+does not advance or block editorial workflow.
+
+Set `APP_URL` to the public journal platform URL and configure
+`STRIPE_SECRET` and `STRIPE_WEBHOOK_SECRET` from the same Stripe mode.
+Register `POST /api/webhooks/stripe` for `checkout.session.completed` and
+`checkout.session.expired`. Use test credentials for the first run. Card
+entry takes place on Stripe Checkout. Payment history updates from Stripe's
+signed events or a retrieved Checkout session. Returning to the app alone
+does not change the record. Stripe confirms an expired checkout before the
+app creates a replacement. Review any open legacy gateway transaction in its
+original dashboard before moving the same charge to the new flow.
+[Stripe Checkout fulfillment](https://docs.stripe.com/checkout/fulfillment) · [Webhook signing](https://docs.stripe.com/webhooks/signature)
+
+Authors and other account holders can see their own records from
+**Payment history**. Journal administrators see payments attributed to their
+journal. Platform administrators can also see records with no journal.
+The importer preserves legacy Stripe and PayPal transaction references,
+amounts, refund totals, and subscription links. Raw gateway payloads stay in
+the source backup and are reported as an omitted column.
 
 ## Transfer legacy data
 

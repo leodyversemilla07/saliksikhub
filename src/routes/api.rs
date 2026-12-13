@@ -1,8 +1,9 @@
 use laravel::prelude::Router;
 
-use crate::http::handlers::{jats, oai, pubmed, sushi};
+use crate::http::handlers::{jats, oai, pubmed, stripe_webhook, sushi};
 
 pub fn routes(route: &mut Router) {
+    route.post("/webhooks/stripe", stripe_webhook::store);
     route.get("/oai", oai::index);
     route.get("/oai/jats.xsd", jats::harvest_schema);
     route.get("/jats/publications/{publication}", jats::show);

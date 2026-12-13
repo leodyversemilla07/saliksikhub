@@ -1,7 +1,7 @@
-import { Link } from '@inertiajs/react';
+import { Form, Link } from '@inertiajs/react';
 import { Authors } from '@/components/publications';
 import { Badge } from '@/components/ui/badge';
-import { buttonVariants } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { DecisionList, type Decision } from './Decisions';
 import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
 
@@ -10,10 +10,12 @@ export default function Submission({
     submission,
     decision,
     canRevise,
+    fees,
 }: {
     journal: Journal;
     decision: Decision | null;
     canRevise: boolean;
+    fees: { key: string; title: string; amount_minor: number; currency: string }[];
     submission: {
         id: number;
         title: string;
@@ -71,6 +73,42 @@ export default function Submission({
                     >
                         Submit a revision
                     </Link>
+                )}
+                {fees.length > 0 && (
+                    <section className="mt-8 grid gap-3 border-t pt-5" aria-labelledby="fees-heading">
+                        <div className="flex items-center justify-between gap-3">
+                            <h2 id="fees-heading" className="font-serif text-2xl">
+                                Manuscript fees
+                            </h2>
+                            <Link href="/payments" className="text-sm underline">
+                                Payment history
+                            </Link>
+                        </div>
+                        {fees.map((fee) => (
+                            <Form
+                                key={fee.key}
+                                action={`/author/manuscripts/${submission.id}/payments/${fee.key}`}
+                                method="post"
+                                errorBag={fee.key}
+                                className="flex flex-wrap items-center gap-3"
+                            >
+                                {({ processing, errors }) => (
+                                    <>
+                                        <input type="hidden" name="amount_minor" value={fee.amount_minor} />
+                                        <input type="hidden" name="currency" value={fee.currency} />
+                                        <Button type="submit" variant="outline" disabled={processing}>
+                                            {fee.title} · {fee.currency} {(fee.amount_minor / 100).toFixed(2)}
+                                        </Button>
+                                        {errors.amount_minor && (
+                                            <span role="alert" className="text-sm text-destructive">
+                                                {errors.amount_minor}
+                                            </span>
+                                        )}
+                                    </>
+                                )}
+                            </Form>
+                        ))}
+                    </section>
                 )}
             </article>
         </JournalLayout>

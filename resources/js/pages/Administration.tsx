@@ -25,6 +25,11 @@ export default function Administration({
                             Institutions
                         </Link>
                     )}
+                    {isSuperAdmin && (
+                        <Link href="/admin/payments" className="underline">
+                            Platform payments
+                        </Link>
+                    )}
                     <Link href="/admin/journals" className="underline">
                         Journals
                     </Link>
@@ -62,6 +67,12 @@ export default function Administration({
                                 href={`/admin/journals/${item.id}/subscriptions`}
                             >
                                 Subscriptions
+                            </Link>
+                            <Link
+                                className={buttonVariants({ variant: 'outline' })}
+                                href={`/admin/journals/${item.id}/payments`}
+                            >
+                                Payments
                             </Link>
                             {journal?.id === item.id ? (
                                 <>

@@ -124,7 +124,7 @@ class LegacyImportTest(unittest.TestCase):
             (FORTIFY_SECRET, FORTIFY_RECOVERY, "2023-12-01 12:00:00"),
         )
 
-    def test_subscription_terms_and_ip_ranges_keep_their_legacy_scope(self):
+    def test_subscriptions_and_payments_keep_their_legacy_scope(self):
         with closing(sqlite3.connect(self.source)) as source, source:
             source.executescript("""
                 CREATE TABLE subscription_types (
@@ -134,6 +134,19 @@ class LegacyImportTest(unittest.TestCase):
                 INSERT INTO subscription_types VALUES
                     (61, 15, 'Reader', 12.05, 'USD', 12, 'individual'),
                     (62, NULL, 'Library', 300, 'PHP', 6, 'institutional');
+                CREATE TABLE payments (
+                    id INTEGER PRIMARY KEY, user_id INTEGER, manuscript_id INTEGER, payment_type TEXT,
+                    amount DECIMAL(10,2), currency TEXT, status TEXT, payment_gateway TEXT, transaction_id TEXT,
+                    gateway_transaction_id TEXT, refunded_amount DECIMAL(10,2), refunded_at TEXT,
+                    gateway_response TEXT
+                );
+                INSERT INTO payments VALUES
+                    (55, 42, NULL, 'subscription_fee', 12.05, 'USD', 'completed', 'stripe', 'TXN-55',
+                     'pi_example', NULL, NULL, '{"client_secret":"legacy-fixture"}'),
+                    (56, 42, 23, 'publication_charge', 9.99, 'PHP', 'refunded', 'paypal', 'TXN-56',
+                     'PAYPAL-CAPTURE', 1.03, '2026-12-13 09:30:00', NULL),
+                    (57, 42, NULL, 'other', 5, 'USD', 'completed', NULL, 'TXN-57',
+                     NULL, NULL, NULL, NULL);
                 CREATE TABLE subscriptions (
                     id INTEGER PRIMARY KEY, subscription_type_id INTEGER, user_id INTEGER, institution_id INTEGER,
                     date_start TEXT, date_end TEXT, status TEXT, ip_ranges TEXT, payment_id INTEGER
@@ -150,14 +163,23 @@ class LegacyImportTest(unittest.TestCase):
                 "SELECT id, journal_id, cost_minor FROM subscription_types ORDER BY id"
             ).fetchall())
             self.assertEqual([
-                (71, 61, 42, None, "2026-12-13", "2027-12-12", "active", None),
-                (72, 62, None, 9, "2026-12-13", "2027-06-12", "suspended", '["203.0.113.0/24"]'),
+                (71, 61, 42, None, "2026-12-13", "2027-12-12", "active", None, 55),
+                (72, 62, None, 9, "2026-12-13", "2027-06-12", "suspended", '["203.0.113.0/24"]', None),
             ], destination.execute(
-                "SELECT id, subscription_type_id, user_id, institution_id, date_start, date_end, status, ip_ranges "
+                "SELECT id, subscription_type_id, user_id, institution_id, date_start, date_end, status, ip_ranges, payment_id "
                 "FROM subscriptions ORDER BY id"
             ).fetchall())
+            self.assertEqual([
+                (55, 15, 1205, None, "stripe", "pi_example", None),
+                (56, 15, 999, 103, "paypal", "PAYPAL-CAPTURE", "2026-12-13T01:30:00+00:00"),
+                (57, None, 500, None, None, None, None),
+            ], destination.execute(
+                "SELECT id, journal_id, amount_minor, refunded_amount_minor, payment_gateway, "
+                "gateway_transaction_id, refunded_at FROM payments ORDER BY id"
+            ).fetchall())
         report = json.loads((self.output / "report.json").read_text())
-        self.assertEqual(["payment_id"], report["unported_populated_columns"]["subscriptions"])
+        self.assertEqual(["gateway_response"], report["unported_populated_columns"]["payments"])
+        self.assertNotIn("subscriptions", report["unported_populated_columns"])
         self.assertNotIn("subscription_types", report["unported_populated_columns"])
 
     def test_bundle_keeps_relations_credentials_and_file_visibility(self):

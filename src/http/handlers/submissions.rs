@@ -152,10 +152,11 @@ pub async fn show(user: Authenticated<User>, Params(id): Params<i64>, request: R
         .or_abort(404)?;
     let decision: Option<decisions::Decision> = decisions::finalized(id).first().await?;
     let can_revise = REVISION_REQUIRED.contains(&submission.status.as_str());
+    let fees = crate::payments::available(id, &submission.status).await?;
     Ok(inertia::render(
         "Submission",
         props! {
-            journal => journal, submission => submission, decision => decision, canRevise => can_revise,
+            journal => journal, submission => submission, decision => decision, canRevise => can_revise, fees => fees,
         },
     ))
 }

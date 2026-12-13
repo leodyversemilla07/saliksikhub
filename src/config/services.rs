@@ -43,3 +43,21 @@ pub struct Datacite {
     #[env("DATACITE_DOI_PREFIX")]
     pub prefix: Option<String>,
 }
+
+#[derive(Clone, Section)]
+pub struct Stripe {
+    #[env("STRIPE_SECRET")]
+    pub secret: Option<String>,
+    #[env("STRIPE_WEBHOOK_SECRET")]
+    pub webhook_secret: Option<String>,
+}
+
+#[derive(Clone, Section)]
+pub struct ManuscriptFees {
+    #[env("SUBMISSION_FEE_MINOR")]
+    pub submission: Option<i64>,
+    #[env("PUBLICATION_FEE_MINOR")]
+    pub publication: Option<i64>,
+    #[env("MANUSCRIPT_FEE_CURRENCY", default = "USD")]
+    pub currency: String,
+}

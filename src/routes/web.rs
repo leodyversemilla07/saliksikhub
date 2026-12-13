@@ -3,9 +3,10 @@ use laravel::http::middleware::LimitUploads;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    administration, announcement_admin, announcements, branding, catalog_admin, cms_admin, decisions, editorial,
-    galleys, install, issues, journals, member_admin, menus, notifications, production, publication_versions,
-    publications, reviews, search_index, session, submissions, subscription_plans, subscriptions, themes, usage,
+    administration, announcement_admin, announcements, branding, catalog_admin, checkout, cms_admin, decisions,
+    editorial, galleys, install, issues, journals, member_admin, menus, notifications, payment_history, production,
+    publication_versions, publications, reviews, search_index, session, submissions, subscription_plans, subscriptions,
+    themes, usage,
 };
 use crate::http::middleware::record_usage::track;
 
@@ -27,6 +28,8 @@ pub fn routes(route: &mut Router) {
         route.middleware(RequireVerifiedEmail).group(|route| {
             route.get("/dashboard", session::dashboard);
             route.get("/admin", administration::index);
+            route.get("/payments", payment_history::index);
+            route.get("/admin/payments", payment_history::platform);
             route.get("/admin/institutions", catalog_admin::institutions);
             route.get("/admin/institutions/create", catalog_admin::new_institution);
             route.post("/admin/institutions", catalog_admin::store_institution);
@@ -39,6 +42,7 @@ pub fn routes(route: &mut Router) {
             route.get("/admin/journals/create", catalog_admin::new_journal);
             route.post("/admin/journals", catalog_admin::store_journal);
             route.get("/admin/journals/{id}", catalog_admin::journal);
+            route.get("/admin/journals/{journal}/payments", payment_history::journal);
             route.get("/admin/journals/{id}/edit", catalog_admin::journal);
             route.put("/admin/journals/{id}", catalog_admin::update_journal);
             route.delete("/admin/journals/{id}", catalog_admin::destroy_journal);
@@ -194,6 +198,7 @@ pub fn routes(route: &mut Router) {
             route.get("/author/manuscripts/create", submissions::create);
             route.post("/author/manuscripts", submissions::store);
             route.get("/author/manuscripts/{id}", submissions::show);
+            route.post("/author/manuscripts/{id}/payments/{fee}", checkout::store);
             route.get("/author/manuscripts/{id}/download", submissions::download);
             route.get("/author/manuscripts/{id}/approve", production::author_proof);
             route.get("/author/manuscripts/{id}/proof", production::download_proof);

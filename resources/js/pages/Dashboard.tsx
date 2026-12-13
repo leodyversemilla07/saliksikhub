@@ -50,6 +50,9 @@ export default function Dashboard({
                     <Link href="/notifications" className="mb-5 block underline">
                         Notifications{unreadNotifications > 0 ? ` (${unreadNotifications} unread)` : ''}
                     </Link>
+                    <Link href="/payments" className="mb-5 block underline">
+                        Payment history
+                    </Link>
                     <Link href="/profile" className="mb-5 block underline">
                         Profile
                     </Link>

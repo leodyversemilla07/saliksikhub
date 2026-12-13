@@ -23,7 +23,7 @@ TABLES = (
     "journal_pages", "journal_page_sections", "journal_menus", "announcements",
     "issues", "manuscripts", "publications", "galleys", "dois", "reviews", "editorial_decisions", "manuscript_revisions",
     "notifications", "expertises", "expertise_user",
-    "subscription_types", "subscriptions",
+    "subscription_types", "payments", "subscriptions",
 )
 RUNTIME_TABLES = {
     "migrations", "sessions", "cache", "cache_locks", "jobs", "job_batches",
@@ -77,6 +77,16 @@ def timestamp(value, legacy_zone):
         "microseconds" if value.microsecond % 1000 else "milliseconds"
     )
     return value.isoformat(timespec=precision)
+
+
+def hundredths(value):
+    try:
+        amount = Decimal(str(value)) * 100
+        if not amount.is_finite() or not 0 <= amount <= 9_999_999_999 or amount != amount.to_integral_value():
+            raise ValueError
+        return int(amount)
+    except (InvalidOperation, ValueError) as error:
+        raise ImportFailure("amount must be nonnegative with up to two decimal places") from error
 
 
 class Uploads:
@@ -147,13 +157,11 @@ def adapt_row(table, row, destination_columns, legacy_zone, uploads):
                 raise ImportFailure("a galley path is outside the galleys directory")
             uploads.copy(key)
     elif table == "subscription_types":
-        try:
-            cents = Decimal(str(row["cost"])) * 100
-            if not cents.is_finite() or not 0 <= cents <= 9_999_999_999 or cents != cents.to_integral_value():
-                raise ValueError
-            result["cost_minor"] = int(cents)
-        except (InvalidOperation, ValueError) as error:
-            raise ImportFailure("subscription price must be a nonnegative amount with up to two decimal places") from error
+        result["cost_minor"] = hundredths(row["cost"])
+    elif table == "payments":
+        result["amount_minor"] = hundredths(row["amount"])
+        if (amount := row.get("refunded_amount")) is not None:
+            result["refunded_amount_minor"] = hundredths(amount)
     elif table == "subscriptions":
         start = datetime.fromisoformat(row["date_start"]).date()
         end = datetime.fromisoformat(row["date_end"]).date()
@@ -417,6 +425,8 @@ def import_rows(source, destination, legacy_zone, uploads, converter):
             legacy_only -= FORTIFY_COLUMNS
         if table == "subscription_types":
             legacy_only.discard("cost")
+        if table == "payments":
+            legacy_only -= {"amount", "refunded_amount"}
         for column in sorted(legacy_only):
             if source.execute(
                 f"SELECT 1 FROM {identifier(table)} WHERE {identifier(column)} IS NOT NULL LIMIT 1"
@@ -440,6 +450,23 @@ def import_rows(source, destination, legacy_zone, uploads, converter):
             transferred += 1
         imported[table] = transferred
 
+    destination.execute("""
+        WITH payment_journals AS (
+            SELECT p.id AS payment_id, m.journal_id
+            FROM payments p JOIN manuscripts m ON m.id = p.manuscript_id
+            WHERE m.journal_id IS NOT NULL
+            UNION
+            SELECT s.payment_id, t.journal_id
+            FROM subscriptions s JOIN subscription_types t ON t.id = s.subscription_type_id
+            WHERE s.payment_id IS NOT NULL AND t.journal_id IS NOT NULL
+        ), identified AS (
+            SELECT payment_id, MIN(journal_id) AS journal_id
+            FROM payment_journals GROUP BY payment_id HAVING COUNT(*) = 1
+        )
+        UPDATE payments SET journal_id = (
+            SELECT identified.journal_id FROM identified WHERE identified.payment_id = payments.id
+        )
+    """)
     snapshots = link_publications(destination)
     if source_tables & LEGACY_USAGE_TABLES:
         imported["article_usage"] = import_usage(source, destination, source_tables, legacy_zone, omitted)
