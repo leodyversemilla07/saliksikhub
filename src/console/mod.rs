@@ -7,6 +7,7 @@ use laravel::schedule::{self, Schedule};
 
 use crate::counter::prune_session_usage;
 use crate::http::handlers::publication_versions::lifecycle::release_due;
+use crate::subscriptions::renewal::send_due;
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
@@ -16,4 +17,9 @@ fn schedule(schedule: &mut Schedule) {
         .call(prune_session_usage)
         .name("counter-session-pruning")
         .daily();
+    schedule
+        .call(send_due)
+        .name("subscription-renewal-notices")
+        .hourly()
+        .without_overlapping();
 }

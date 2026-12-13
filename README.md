@@ -23,9 +23,10 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - Stripe Checkout for manuscript fees and imported billing history
 - Full and partial refunds for payments made through Rust Stripe Checkout
 - PayPal Checkout and refunds for manuscript fees and prepaid subscriptions
+- Scheduled renewal reminders for individual online subscriptions
 
-Additional galley formats, automatic subscription billing, renewal reminders,
-and the production data transfer remain part of the migration.
+Additional galley formats, automatic subscription billing, and the production
+data transfer remain part of the migration.
 
 ## Run locally
 
@@ -47,7 +48,8 @@ Open [first-run setup](http://127.0.0.1:3000/install) to create the initial
 administrator and journal. With the database queue, run `cargo run -- queue:work`
 in another terminal to process verification and reset emails.
 
-Run `cargo run -- schedule:work` in development to release scheduled versions.
+Run `cargo run -- schedule:work` in development to release scheduled versions
+and process renewal reminders.
 In a self-hosted deployment, run `./saliksikhub schedule:run` every minute from
 the deployed app directory. Release dates use UTC. The next run processes
 overdue releases after downtime. [Laravel for Rust scheduler](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/scheduling.md)
@@ -190,7 +192,16 @@ creates one term for the journal and the signed-in buyer. A renewal starts
 the day after the reader's latest active or scheduled term ends. Each term
 uses the price and duration presented at checkout. Readers purchase each
 renewal themselves. Journal administrators manage institutional grants.
-Automatic charging and renewal reminders remain pending.
+Automatic charging remains pending.
+
+The `subscription-renewal-notices` task checks hourly for individual online
+subscriptions ending within 30 days. Verified readers receive one in-app
+notice per journal and end date, with an email when their email notification
+preference is enabled. The reminder links to the journal's subscription
+page. A later term that already continues access suppresses the reminder,
+and fully refunded terms are excluded. Run the scheduler and configure
+`MAIL_MAILER` to send renewal emails in a deployment.
+[Laravel for Rust mail configuration](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/mail.md)
 
 ## Manuscript fees and payment history
 

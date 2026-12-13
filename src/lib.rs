@@ -10,7 +10,7 @@ mod payments;
 pub mod routes;
 #[path = "../database/seeders/mod.rs"]
 pub mod seeders;
-mod subscriptions;
+pub mod subscriptions;
 pub mod testing;
 
 pub use app::{configure, create};

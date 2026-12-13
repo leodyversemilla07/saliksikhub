@@ -190,10 +190,12 @@ pub async fn update(
         .or_abort(404)?;
     check_dates(start, form.date_end, &form.status)?;
     let networks = ip_ranges(&kind, form.networks.as_deref())?;
+    let end = form.date_end;
     db::table("subscriptions")
         .filter(col("id").eq(id))
         .update(values! {
-            date_end: form.date_end, status: &form.status, ip_ranges: networks, updated_at: laravel::now().timestamp(),
+        date_end: end, status: &form.status, ip_ranges: networks, updated_at: laravel::now().timestamp(),
+        renewal_reminder_sent_at: db::raw!("CASE WHEN date_end = {end} THEN renewal_reminder_sent_at ELSE NULL END"),
         })
         .await?;
     Ok(Redirect::to(format!("/admin/journals/{journal}/subscriptions")))

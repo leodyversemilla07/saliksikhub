@@ -6,6 +6,8 @@ use laravel::time::civil::Date;
 
 use crate::models::User;
 
+pub mod renewal;
+
 pub(crate) async fn can_read(journal: i64, request: &Request) -> laravel::Result<bool> {
     let today = laravel::now().date();
     let reader: Option<User> = request.user().await?;
@@ -51,7 +53,11 @@ pub(crate) fn term_end(start: Date, months: i64) -> laravel::Result<Date> {
     Ok(start.checked_add(months.months())?.yesterday()?)
 }
 
-fn online_terms(journal: i64, reader: u64) -> db::Builder {
+fn online_terms(journal: i64, reader: impl Into<db::Value<'static>>) -> db::Builder {
+    individual_online().filter(col("t.journal_id").eq(journal) & col("s.user_id").eq(reader.into()))
+}
+
+fn individual_online() -> db::Builder {
     let paid = db::table("subscription_checkouts").filter(col("payment_id").eq(col("s.payment_id")));
     let refunded = db::table("payments")
         .filter(
@@ -59,16 +65,20 @@ fn online_terms(journal: i64, reader: u64) -> db::Builder {
                 & (col("stripe_session_id").is_not_null() | col("paypal_order_id").is_not_null()),
         )
         .filter(col("status").eq("refunded"));
-    active(journal)
-        .filter(col("t.subscription_type").eq("individual") & col("s.user_id").eq(reader))
+    active_terms()
+        .filter(col("t.subscription_type").eq("individual"))
         .filter(col("t.format_online").eq(true) | db::exists(paid))
         .filter(!db::exists(refunded))
 }
 
 fn active(journal: i64) -> db::Builder {
+    active_terms().filter(col("t.journal_id").eq(journal))
+}
+
+fn active_terms() -> db::Builder {
     db::table("subscriptions as s")
         .join("subscription_types as t", col("t.id").eq(col("s.subscription_type_id")))
-        .filter(col("t.journal_id").eq(journal) & col("s.status").eq("active"))
+        .filter(col("s.status").eq("active"))
 }
 
 pub(crate) enum IpRange {

@@ -111,7 +111,7 @@ pub async fn open(
     Ok(Redirect::to(path))
 }
 
-pub(super) async fn to_user(
+pub(crate) async fn to_user(
     user: i64,
     journal: i64,
     kind: &str,
@@ -224,6 +224,7 @@ fn view(entry: Entry) -> Notification {
     let default_title = match kind {
         "status_change" => "Manuscript status changed",
         "revision_submitted" => "Revised manuscript submitted",
+        "subscription_renewal_reminder" => "Journal subscription renewal reminder",
         _ => "Journal notification",
     };
     Notification {
@@ -237,11 +238,21 @@ fn view(entry: Entry) -> Notification {
         time: entry.created_at,
         read: entry.read_at.is_some(),
         action_url: action,
-        action_label: "View details",
+        action_label: if kind == "subscription_renewal_reminder" {
+            "View subscriptions"
+        } else {
+            "View details"
+        },
     }
 }
 
 fn action_url(data: &Value) -> Option<String> {
+    if data["type"].as_str() == Some("subscription_renewal_reminder") {
+        return Some(match data["journal_id"].as_u64() {
+            Some(journal) => format!("/journals/{journal}/subscriptions"),
+            None => "/my/subscriptions".to_owned(),
+        });
+    }
     data["action_url"]
         .as_str()
         .filter(|url| {
