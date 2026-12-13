@@ -20,6 +20,7 @@ struct Grant {
     date_start: Date,
     date_end: Date,
     status: String,
+    payment_refunded: bool,
     ip_ranges: Option<String>,
 }
 
@@ -91,6 +92,7 @@ pub async fn index(
     let subscriptions: Vec<Grant> = query
         .left_join("users as u", col("u.id").eq(col("s.user_id")))
         .left_join("institutions as i", col("i.id").eq(col("s.institution_id")))
+        .left_join("payments as p", col("p.id").eq(col("s.payment_id")))
         .select([
             "s.id",
             "s.status",
@@ -102,6 +104,10 @@ pub async fn index(
             "u.email as holder",
             "i.name as institution",
         ])
+        .add_select([db::raw!(
+            "CASE WHEN p.status = 'refunded' AND p.stripe_session_id IS NOT NULL THEN TRUE ELSE FALSE END"
+        )
+        .alias("payment_refunded")])
         .order_by(col("s.id").desc())
         .for_page(page, 20)
         .get()

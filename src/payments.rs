@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::config::services::{ManuscriptFees, Stripe};
 
+pub(crate) mod refunds;
 pub(crate) mod stripe;
 pub(crate) mod subscriptions;
 

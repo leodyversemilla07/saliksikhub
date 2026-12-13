@@ -30,6 +30,7 @@ struct Entry {
     title: Option<String>,
     journal_name: Option<String>,
     payer: Option<String>,
+    refund_history: bool,
 }
 
 pub async fn index(user: Authenticated<User>, Query(filters): Query<Filters>) -> laravel::Result<Page> {
@@ -100,6 +101,7 @@ async fn render(
             "j.name as journal_name",
             "u.name as payer",
         ])
+        .add_select([db::raw!("p.stripe_session_id IS NOT NULL AND p.gateway_transaction_id IS NOT NULL AND p.payment_gateway = 'stripe' AND p.status IN ('completed', 'refunded')").alias("refund_history")])
         .order_by(col("p.id").desc())
         .for_page(page, 20)
         .get()

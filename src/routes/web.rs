@@ -4,9 +4,9 @@ use laravel::prelude::*;
 
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, checkout, cms_admin, decisions,
-    editorial, galleys, install, issues, journals, member_admin, menus, notifications, payment_history, production,
-    publication_versions, publications, reader_subscriptions, reviews, search_index, session, submissions,
-    subscription_checkout, subscription_plans, subscriptions, themes, usage,
+    editorial, galleys, install, issues, journals, member_admin, menus, notifications, payment_history,
+    payment_refunds, production, publication_versions, publications, reader_subscriptions, reviews, search_index,
+    session, submissions, subscription_checkout, subscription_plans, subscriptions, themes, usage,
 };
 use crate::http::middleware::record_usage::track;
 
@@ -35,6 +35,8 @@ pub fn routes(route: &mut Router) {
                 subscription_checkout::store,
             );
             route.get("/admin/payments", payment_history::platform);
+            route.get("/admin/payments/{id}/refunds", payment_refunds::index);
+            route.post("/admin/payments/{id}/refunds", payment_refunds::store);
             route.get("/admin/institutions", catalog_admin::institutions);
             route.get("/admin/institutions/create", catalog_admin::new_institution);
             route.post("/admin/institutions", catalog_admin::store_institution);

@@ -538,3 +538,342 @@ async fn reader_pdf(journal: i64, reader: &User) -> laravel::Result<String> {
         .await?;
     Ok(format!("/publications/{item}/pdf"))
 }
+
+#[laravel::test(app = billing_app)]
+async fn stripe_refunds_are_scoped_and_only_confirmed_full_refunds_end_paid_access(
+    app: Application,
+) -> laravel::Result<()> {
+    const REFUNDS: &str = "https://api.stripe.com/v1/refunds";
+    app.travel_to("2026-12-13T12:00:00Z".parse::<Timestamp>()?);
+    let _disk = laravel::storage::fake("local")?;
+    let reader = User::factory().create().await?;
+    let editor = User::factory().create().await?;
+    let journal = journal("refund-journal").await?;
+    let other_journal = self::journal("other-refund-journal").await?;
+    let other_editor = User::factory().create().await?;
+    for (journal, editor) in [(journal, &editor), (other_journal, &other_editor)] {
+        db::table("journal_user")
+            .insert(values! {
+                journal_id: journal, user_id: editor.id, role: "managing_editor", is_active: true,
+            })
+            .await?;
+    }
+    let pdf = reader_pdf(journal, &reader).await?;
+    let payment = db::table("payments")
+        .insert_get_id(
+            values! {
+                journal_id: journal, user_id: reader.id, payment_type: "subscription_fee", currency: "USD",
+                amount_minor: 1250_i64, status: "completed", payment_gateway: "stripe", transaction_id: "SH-terms",
+                gateway_transaction_id: "pi_test_terms", stripe_session_id: "cs_test_terms",
+            },
+            "id",
+        )
+        .await?;
+    let plan = db::table("subscription_types")
+        .insert_get_id(
+            values! {
+                journal_id: journal, name: "Purchased plan", cost_minor: 1250_i64, currency: "USD",
+                duration_months: 1_i64, subscription_type: "individual",
+            },
+            "id",
+        )
+        .await?;
+    db::table("subscription_checkouts")
+        .insert(values! {
+            payment_id: payment, subscription_type_id: plan, duration_months: 1_i64,
+        })
+        .await?;
+    db::table("subscriptions")
+        .insert(values! {
+            subscription_type_id: plan, payment_id: payment, user_id: reader.id, status: "active",
+            date_start: "2026-12-13", date_end: "2027-01-12",
+        })
+        .await?;
+
+    let refund_state = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let validator_key = refund_state.clone();
+    let remote_key = refund_state.clone();
+    let failed_key = refund_state.clone();
+    let failed_request = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let attempted_key = failed_request.clone();
+    let http = client::fake()
+        .with(
+            &format!("{REFUNDS}/re_test_final"),
+            client::sequence()
+                .push(move |_request: &client::Request| {
+                    refund_object(
+                        "re_test_final",
+                        "pi_test_terms",
+                        950,
+                        "succeeded",
+                        remote_key.lock().unwrap().as_deref(),
+                    )
+                })
+                .push(move |_request: &client::Request| {
+                    refund_object(
+                        "re_test_final",
+                        "pi_test_terms",
+                        950,
+                        "succeeded",
+                        validator_key.lock().unwrap().as_deref(),
+                    )
+                })
+                .push(move |_request: &client::Request| {
+                    refund_object(
+                        "re_test_final",
+                        "pi_test_terms",
+                        950,
+                        "failed",
+                        failed_key.lock().unwrap().as_deref(),
+                    )
+                }),
+        )
+        .with(
+            REFUNDS,
+            client::sequence()
+                .push(move |request: &client::Request| {
+                    *attempted_key.lock().unwrap() = request.header("Idempotency-Key").map(str::to_owned);
+                    client::failed_connection()
+                })
+                .push(|request: &client::Request| {
+                    refund_object(
+                        "re_test_partial",
+                        "pi_test_terms",
+                        300,
+                        "succeeded",
+                        request.header("Idempotency-Key"),
+                    )
+                })
+                .push(|request: &client::Request| {
+                    refund_object(
+                        "re_test_final",
+                        "pi_test_terms",
+                        950,
+                        "pending",
+                        request.header("Idempotency-Key"),
+                    )
+                }),
+        )
+        .prevent_stray_requests();
+    let path = format!("/admin/payments/{payment}/refunds");
+    let partial = [
+        ("amount", "3.00"),
+        ("expected_refunded_minor", "0"),
+        ("reason", "requested_by_customer"),
+    ];
+    app.get(&path).acting_as(&other_editor).await.assert_status(404);
+    app.post(&path)
+        .acting_as(&reader)
+        .form(partial)
+        .await
+        .assert_status(404);
+    app.get(format!("/admin/journals/{journal}/payments"))
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("entries.0.refund_history", true);
+    app.get(&path)
+        .acting_as(&editor)
+        .await
+        .assert_header("cache-control", "private, no-store")
+        .assert_inertia()
+        .component("PaymentRefunds")
+        .equals("payment.refunded_minor", 0);
+    app.post(&path)
+        .acting_as(&editor)
+        .json(json!({"amount": "12.51", "expected_refunded_minor": 0}))
+        .await
+        .assert_invalid(&["amount"]);
+    http.assert_nothing_sent();
+    app.get(&pdf).acting_as(&reader).await.assert_ok();
+
+    app.post(&path)
+        .acting_as(&editor)
+        .form(partial)
+        .await
+        .assert_invalid(&["amount"]);
+    let entry = db::table("payment_refunds").filter(col("payment_id").eq(payment));
+    let (attempt, key): (i64, String) = entry.clone().select(["id", "request_key"]).first().await?.unwrap();
+    assert_eq!(failed_request.lock().unwrap().as_deref(), Some(key.as_str()));
+    app.post(&path)
+        .acting_as(&editor)
+        .form([("resume", attempt.to_string())])
+        .await
+        .assert_redirect_to(&path);
+    for (request, _) in http.recorded() {
+        assert!(request.has_header("Idempotency-Key", &key));
+        let fields: std::collections::HashMap<_, _> = url::form_urlencoded::parse(request.body()).collect();
+        assert_eq!(fields["amount"], "300");
+        assert_eq!(fields["metadata[saliksikhub_refund]"], key);
+    }
+    app.assert_database_has(
+        "payments",
+        json!({ "id": payment, "status": "completed", "refunded_amount_minor": 300 }),
+    )
+    .await;
+    app.get(&pdf).acting_as(&reader).await.assert_ok();
+    app.post(&path)
+        .acting_as(&editor)
+        .form(partial)
+        .await
+        .assert_invalid(&["amount"]);
+
+    app.post(&path)
+        .acting_as(&editor)
+        .form([("amount", "9.50"), ("expected_refunded_minor", "300")])
+        .await
+        .assert_redirect_to(&path);
+    let final_key: String = entry
+        .clone()
+        .filter(col("stripe_refund_id").eq("re_test_final"))
+        .value("request_key")
+        .await?
+        .unwrap();
+    *refund_state.lock().unwrap() = Some(final_key.clone());
+    http.assert_sent(|request| request.has_header("Idempotency-Key", &final_key));
+    let partial_refund = db::table("payment_refunds").filter(col("stripe_refund_id").eq("re_test_partial"));
+    assert!(partial_refund.exists().await?);
+    app.get(&pdf).acting_as(&reader).await.assert_ok();
+    app.get(&path)
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("refunds.0.status", "pending");
+    let event = refund_event("refund.updated", "re_test_final", "pi_test_terms");
+    let now = laravel::now().timestamp().as_second();
+    app.post(WEBHOOK)
+        .json(serde_json::from_str::<serde_json::Value>(&event)?)
+        .await
+        .assert_status(400);
+    post_event(&app, &event, now).await.assert_no_content();
+    post_event(&app, &event, now).await.assert_no_content();
+    app.assert_database_count("payment_refunds", 2).await;
+    app.assert_database_has(
+        "payments",
+        json!({ "id": payment, "status": "refunded", "refunded_amount_minor": 1250 }),
+    )
+    .await;
+    app.get(&pdf).acting_as(&reader).await.assert_status(404);
+    app.get("/my/subscriptions")
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("terms.0.status", "refunded");
+
+    post_event(
+        &app,
+        &refund_event("refund.failed", "re_test_final", "pi_test_terms"),
+        now,
+    )
+    .await
+    .assert_no_content();
+    app.assert_database_has(
+        "payments",
+        json!({ "id": payment, "status": "completed", "refunded_amount_minor": 300 }),
+    )
+    .await;
+    app.get(&pdf).acting_as(&reader).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test(app = billing_app)]
+async fn stripe_dashboard_refunds_reconcile_manuscript_payments(app: Application) -> laravel::Result<()> {
+    let author = User::factory().create().await?;
+    let journal = journal("dashboard-refund").await?;
+    let manuscript = manuscript(journal, &author).await?;
+    let key = format!("manuscript:{manuscript}:submission_fee");
+    let payment = db::table("payments").insert_get_id(values! {
+        journal_id: journal, user_id: author.id, manuscript_id: manuscript, payment_type: "submission_fee", currency: "USD",
+        amount_minor: 1250_i64, status: "completed", payment_gateway: "stripe", transaction_id: "SH-previous",
+        gateway_transaction_id: "pi_test_dashboard", stripe_session_id: "cs_test_dashboard", checkout_key: key,
+    }, "id").await?;
+    let http = client::fake()
+        .with(
+            "https://api.stripe.com/v1/refunds/re_test_dashboard",
+            refund_object("re_test_dashboard", "pi_test_dashboard", 1250, "succeeded", None),
+        )
+        .prevent_stray_requests();
+    let now = laravel::now().timestamp().as_second();
+    post_event(
+        &app,
+        &refund_event("refund.created", "re_test_dashboard", "pi_test_dashboard"),
+        now,
+    )
+    .await
+    .assert_no_content();
+    http.assert_sent_count(1);
+    app.assert_database_has(
+        "payments",
+        json!({ "id": payment, "status": "refunded", "checkout_key": null }),
+    )
+    .await;
+    Ok(())
+}
+
+fn refund_event(kind: &str, id: &str, intent: &str) -> String {
+    json!({ "type": kind, "data": { "object": { "id": id, "payment_intent": intent } } }).to_string()
+}
+
+fn refund_object(id: &str, intent: &str, amount: i64, status: &str, key: Option<&str>) -> serde_json::Value {
+    json!({
+        "id": id, "payment_intent": intent, "currency": "usd", "status": status,
+        "amount": amount, "reason": "requested_by_customer", "metadata": { "saliksikhub_refund": key },
+    })
+}
+
+#[laravel::test(app = billing_app)]
+async fn old_unconfirmed_refunds_are_checked_without_sending_a_new_refund(app: Application) -> laravel::Result<()> {
+    app.travel_to("2026-12-14T12:00:00Z".parse::<Timestamp>()?);
+    let operator = User::factory()
+        .state(|user, _| user.role("super_admin"))
+        .create()
+        .await?;
+    let payment = db::table("payments")
+        .insert_get_id(
+            values! {
+                payment_type: "submission_fee", currency: "USD", amount_minor: 1250_i64, status: "completed",
+                payment_gateway: "stripe", gateway_transaction_id: "pi_test_lost", stripe_session_id: "cs_test_lost",
+            },
+            "id",
+        )
+        .await?;
+    let attempt = db::table("payment_refunds")
+        .insert_get_id(
+            values! {
+                payment_id: payment, amount_minor: 1250_i64, status: "requesting", request_key: "SH-REFUND-lost",
+                created_at: "2026-12-13T11:00:00+00:00".parse::<Timestamp>()?,
+            },
+            "id",
+        )
+        .await?;
+    let http = client::fake()
+        .with(
+            "https://api.stripe.com/v1/payment_intents/pi_test_lost",
+            json!({
+                "id": "pi_test_lost", "amount": 1250, "currency": "usd"
+            }),
+        )
+        .with(
+            "https://api.stripe.com/v1/refunds?payment_intent=pi_test_lost&limit=100",
+            json!({
+                "data": [], "has_more": false,
+            }),
+        )
+        .prevent_stray_requests();
+    let path = format!("/admin/payments/{payment}/refunds");
+    app.post(&path)
+        .acting_as(&operator)
+        .form([("resume", attempt.to_string())])
+        .await
+        .assert_redirect_to(&path);
+    http.assert_sent_count(2);
+    http.assert_not_sent(|request| request.method() == Method::POST);
+    app.assert_database_has("payment_refunds", json!({ "id": attempt, "status": "not_found" }))
+        .await;
+    app.assert_database_has(
+        "payments",
+        json!({ "id": payment, "status": "completed", "refunded_amount_minor": null }),
+    )
+    .await;
+    Ok(())
+}

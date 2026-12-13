@@ -21,8 +21,9 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - Journal subscription plans, individual access, and institutional IP access
 - Stripe Checkout for prepaid individual subscriptions and renewals
 - Stripe Checkout for manuscript fees and imported billing history
+- Full and partial refunds for payments made through Rust Stripe Checkout
 
-Additional galley formats, automatic subscription billing, PayPal checkout, gateway
+Additional galley formats, automatic subscription billing, PayPal checkout and
 refunds, and the production data transfer remain part of the migration.
 
 ## Run locally
@@ -201,8 +202,9 @@ does not advance or block editorial workflow.
 
 Set `APP_URL` to the public journal platform URL and configure
 `STRIPE_SECRET` and `STRIPE_WEBHOOK_SECRET` from the same Stripe mode.
-Register `POST /api/webhooks/stripe` for `checkout.session.completed` and
-`checkout.session.expired`. Use test credentials for the first run. Card
+Register `POST /api/webhooks/stripe` for `checkout.session.completed`,
+`checkout.session.expired`, `refund.created`, `refund.updated`, and
+`refund.failed`. Use test credentials for the first run. Card
 entry takes place on Stripe Checkout. Payment history updates from Stripe's
 signed events or a retrieved Checkout session. Returning to the app alone
 does not change the record. Stripe confirms an expired checkout before the
@@ -216,6 +218,22 @@ journal. Platform administrators can also see records with no journal.
 The importer preserves legacy Stripe and PayPal transaction references,
 amounts, refund totals, and subscription links. Raw gateway payloads stay in
 the source backup and are reported as an omitted column.
+
+### Refunds
+
+From a journal's **Payments** page, its managing editors and editors-in-chief
+can open the refund record for a Rust Stripe Checkout payment. Platform
+administrators can also use **Platform payments**. Enter the whole remaining
+balance or a partial amount in the payment currency. The refund goes to the
+original payment method. If Stripe's response is delayed, retry the recorded
+attempt or check its status from the same page. Once the retry window closes,
+the app looks for the original refund in Stripe before allowing another attempt.
+
+The payment history counts only Stripe-confirmed refunds. A confirmed full
+refund stops access from the corresponding purchased subscription term. Use
+the original gateway dashboard to refund legacy transactions. For Rust
+Checkout payments, refunds initiated in the Stripe Dashboard are reflected
+after Stripe sends the refund event. [Stripe refunds](https://docs.stripe.com/refunds)
 
 ## Transfer legacy data
 

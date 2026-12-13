@@ -15,6 +15,7 @@ type Entry = {
     transaction_id: string | null;
     paid_at: string | null;
     created_at: string | null;
+    refund_history: boolean;
 };
 
 export default function PaymentHistory({
@@ -100,6 +101,14 @@ export default function PaymentHistory({
                                                       ? 'Stripe'
                                                       : entry.payment_gateway}
                                             </span>
+                                        )}
+                                        {administrator && entry.refund_history && (
+                                            <Link
+                                                href={`/admin/payments/${entry.id}/refunds`}
+                                                className="mt-1 inline-block underline"
+                                            >
+                                                View refunds
+                                            </Link>
                                         )}
                                     </td>
                                     {administrator && <td className="p-3">{entry.payer ?? '—'}</td>}

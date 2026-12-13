@@ -156,6 +156,11 @@ pub(crate) async fn handle(event: Event) -> laravel::Result<()> {
     ) {
         let session = serde_json::from_value::<CheckoutSession>(event.data.object)?;
         record(&session).await?;
+    } else if matches!(
+        event.kind.as_str(),
+        "refund.created" | "refund.updated" | "refund.failed"
+    ) {
+        super::refunds::changed(event.data.object).await?;
     }
     Ok(())
 }
@@ -240,7 +245,7 @@ impl CheckoutSession {
     }
 }
 
-fn stripe_identifier(value: &str, prefix: &str) -> bool {
+pub(super) fn stripe_identifier(value: &str, prefix: &str) -> bool {
     value.starts_with(prefix)
         && value.len() <= 180
         && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')

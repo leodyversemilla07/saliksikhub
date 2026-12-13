@@ -34,6 +34,7 @@ pub async fn index(user: Authenticated<User>, Query(filters): Query<Filters>) ->
     let query = db::table("subscriptions as s")
         .join("subscription_types as t", col("t.id").eq(col("s.subscription_type_id")))
         .left_join("journals as j", col("j.id").eq(col("t.journal_id")))
+        .left_join("payments as p", col("p.id").eq(col("s.payment_id")))
         .filter(col("s.user_id").eq(user.id) & col("t.subscription_type").eq("individual"));
     let page = filters.page.unwrap_or(1).clamp(1, 1_000_000);
     let total = query.clone().count().await?;
@@ -44,9 +45,14 @@ pub async fn index(user: Authenticated<User>, Query(filters): Query<Filters>) ->
             "j.name as journal_name",
             "s.date_start",
             "s.date_end",
-            "s.status",
         ])
-        .add_select([db::raw!("CASE WHEN j.is_active THEN j.id ELSE NULL END").alias("journal_id")])
+        .add_select([
+            db::raw!("CASE WHEN j.is_active THEN j.id ELSE NULL END").alias("journal_id"),
+            db::raw!(
+                "CASE WHEN p.status = 'refunded' AND p.stripe_session_id IS NOT NULL THEN 'refunded' ELSE s.status END"
+            )
+            .alias("status"),
+        ])
         .order_by(col("s.date_end").desc())
         .order_by(col("s.id").desc())
         .for_page(page, 20)

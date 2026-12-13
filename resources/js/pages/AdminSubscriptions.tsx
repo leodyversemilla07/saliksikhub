@@ -28,6 +28,7 @@ type Subscription = {
     date_start: string;
     date_end: string;
     status: string;
+    payment_refunded: boolean;
     ip_ranges: string | null;
 };
 
@@ -346,6 +347,7 @@ export default function AdminSubscriptions({
                                     {subscription.status === 'active' &&
                                         subscription.date_start > today &&
                                         ' · Scheduled'}
+                                    {subscription.payment_refunded && ' · Payment refunded'}
                                 </p>
                             </CardHeader>
                             <CardContent>
