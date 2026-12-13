@@ -4,6 +4,7 @@ use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use super::paypal::{self, Client, Money};
 use super::{checkout_config, stripe::stripe_identifier};
 
 const REFUNDS: &str = "https://api.stripe.com/v1/refunds";
@@ -18,6 +19,7 @@ pub(crate) struct Payment {
     pub refunded_amount_minor: Option<i64>,
     pub currency: String,
     pub transaction_id: Option<String>,
+    pub payment_gateway: String,
     gateway_transaction_id: String,
 }
 
@@ -32,6 +34,8 @@ pub(crate) struct Refund {
     request_key: Option<String>,
     #[serde(skip)]
     stripe_refund_id: Option<String>,
+    #[serde(skip)]
+    paypal_refund_id: Option<String>,
 }
 
 #[laravel::input]
@@ -75,14 +79,33 @@ struct GatewayPayment {
     currency: String,
 }
 
+#[derive(Deserialize)]
+struct PaypalRefund {
+    id: String,
+    amount: Money,
+    status: String,
+    custom_id: Option<String>,
+    #[serde(default)]
+    links: Vec<PaypalRefundLink>,
+}
+
+#[derive(Deserialize)]
+struct PaypalRefundLink {
+    rel: String,
+    href: String,
+}
+
 pub(crate) fn managed() -> db::Builder {
     db::table("payments")
-        .filter(col("payment_gateway").eq("stripe") & col("stripe_session_id").is_not_null())
+        .filter(
+            (col("payment_gateway").eq("stripe") & col("stripe_session_id").is_not_null())
+                | (col("payment_gateway").eq("paypal") & col("paypal_order_id").is_not_null()),
+        )
         .filter(col("gateway_transaction_id").is_not_null() & col("status").is_in(["completed", "refunded"]))
 }
 
-pub(crate) fn enabled() -> bool {
-    checkout_config().is_some()
+pub(crate) fn enabled(gateway: &str) -> bool {
+    super::gateways().contains(&gateway)
 }
 
 pub(crate) fn history(payment: i64) -> db::Builder {
@@ -90,8 +113,6 @@ pub(crate) fn history(payment: i64) -> db::Builder {
 }
 
 pub(crate) async fn submit(payment: i64, operator: u64, input: RefundRequest) -> laravel::Result<()> {
-    let config = checkout_config().or_abort(404)?;
-    let secret = config.secret.as_deref().or_abort(404)?;
     let (payment, refund) = db::transaction(async |_| {
         let payment = managed()
             .filter(col("id").eq(payment))
@@ -99,6 +120,7 @@ pub(crate) async fn submit(payment: i64, operator: u64, input: RefundRequest) ->
             .first::<Payment>()
             .await?
             .or_abort(404)?;
+        enabled(&payment.payment_gateway).then_some(()).or_abort(404)?;
         let refund = match input.resume {
             Some(id) => history(payment.id)
                 .filter(col("id").eq(id) & col("status").is_in(IN_PROGRESS))
@@ -110,6 +132,12 @@ pub(crate) async fn submit(payment: i64, operator: u64, input: RefundRequest) ->
         Ok((payment, refund))
     })
     .await?;
+
+    if payment.payment_gateway == "paypal" {
+        return submit_paypal(&payment, &refund).await;
+    }
+    let config = checkout_config().or_abort(404)?;
+    let secret = config.secret.as_deref().or_abort(404)?;
 
     if let Some(id) = &refund.stripe_refund_id {
         let current = retrieve(secret, id).await?;
@@ -155,7 +183,7 @@ pub(super) async fn changed(event: serde_json::Value) -> laravel::Result<()> {
         return Ok(());
     };
     let Some(payment) = managed()
-        .filter(col("gateway_transaction_id").eq(intent))
+        .filter(col("payment_gateway").eq("stripe") & col("gateway_transaction_id").eq(intent))
         .first::<Payment>()
         .await?
     else {
@@ -190,9 +218,7 @@ async fn prepare(payment: &Payment, operator: u64, input: RefundRequest) -> lara
     {
         laravel::validation::invalid!(amount => "Check the refund already in progress before starting another.");
     }
-    stripe_identifier(&payment.gateway_transaction_id, "pi_")
-        .then_some(())
-        .or_abort(409)?;
+    valid_transaction(payment).then_some(()).or_abort(409)?;
     let now = laravel::now().timestamp();
     let id = db::table("payment_refunds")
         .insert_get_id(
@@ -276,7 +302,13 @@ async fn get<T: serde::de::DeserializeOwned>(secret: &str, url: &str) -> laravel
 
 async fn record(payment: &Payment, gateway: GatewayRefund, expected: Option<&Refund>) -> laravel::Result<()> {
     let key = gateway.metadata.saliksikhub_refund.as_deref();
-    if !stripe_identifier(&gateway.id, "re_")
+    let paypal = payment.payment_gateway == "paypal";
+    let valid_id = if paypal {
+        paypal::identifier(&gateway.id)
+    } else {
+        stripe_identifier(&gateway.id, "re_")
+    };
+    if !valid_id
         || gateway.payment_intent.as_deref() != Some(&payment.gateway_transaction_id)
         || !gateway.currency.eq_ignore_ascii_case(&payment.currency)
         || !(1..=payment.amount_minor).contains(&gateway.amount)
@@ -286,8 +318,11 @@ async fn record(payment: &Payment, gateway: GatewayRefund, expected: Option<&Ref
         )
         || expected.is_some_and(|refund| {
             refund.amount_minor != gateway.amount
-                || refund.request_key.as_deref() != key
-                || refund.stripe_refund_id.as_ref().is_some_and(|id| id != &gateway.id)
+                || refund
+                    .request_key
+                    .as_deref()
+                    .is_some_and(|requested| Some(requested) != key)
+                || refund.provider_id(paypal).is_some_and(|id| id != gateway.id)
         })
     {
         return Err(laravel::abort(502));
@@ -301,16 +336,14 @@ async fn record(payment: &Payment, gateway: GatewayRefund, expected: Option<&Ref
             .first::<Payment>()
             .await?
             .or_abort(404)?;
-        let mut identity = col("stripe_refund_id").eq(&gateway.id);
+        let mut identity = col(if paypal { "paypal_refund_id" } else { "stripe_refund_id" }).eq(&gateway.id);
         if let Some(key) = key {
             identity |= col("request_key").eq(key);
         }
         let refunds = history(payment.id);
         let now = laravel::now().timestamp();
         if let Some(refund) = refunds.clone().filter(identity).first::<Refund>().await? {
-            if refund.amount_minor != gateway.amount
-                || refund.stripe_refund_id.as_ref().is_some_and(|id| id != &gateway.id)
-            {
+            if refund.amount_minor != gateway.amount || refund.provider_id(paypal).is_some_and(|id| id != gateway.id) {
                 return Err(laravel::abort(502));
             }
             if refund.status == gateway.status
@@ -323,13 +356,15 @@ async fn record(payment: &Payment, gateway: GatewayRefund, expected: Option<&Ref
                 .clone()
                 .filter(col("id").eq(refund.id))
                 .update(values! {
-                    stripe_refund_id: &gateway.id, status: &gateway.status, updated_at: now,
+                    stripe_refund_id: (!paypal).then_some(&gateway.id), paypal_refund_id: paypal.then_some(&gateway.id),
+                    status: &gateway.status, updated_at: now,
                 })
                 .await?;
         } else {
             db::table("payment_refunds")
                 .insert(values! {
-                    payment_id: payment.id, stripe_refund_id: &gateway.id, amount_minor: gateway.amount,
+                    payment_id: payment.id, stripe_refund_id: (!paypal).then_some(&gateway.id),
+                    paypal_refund_id: paypal.then_some(&gateway.id), amount_minor: gateway.amount,
                     status: &gateway.status, reason: gateway.reason, created_at: now, updated_at: now,
                 })
                 .await?;
@@ -363,7 +398,130 @@ async fn record(payment: &Payment, gateway: GatewayRefund, expected: Option<&Ref
     .await
 }
 
-fn parse_amount(text: &str) -> Option<i64> {
+impl Refund {
+    fn provider_id(&self, paypal: bool) -> Option<&str> {
+        if paypal {
+            self.paypal_refund_id.as_deref()
+        } else {
+            self.stripe_refund_id.as_deref()
+        }
+    }
+}
+
+fn valid_transaction(payment: &Payment) -> bool {
+    if payment.payment_gateway == "paypal" {
+        paypal::identifier(&payment.gateway_transaction_id)
+    } else {
+        stripe_identifier(&payment.gateway_transaction_id, "pi_")
+    }
+}
+
+async fn submit_paypal(payment: &Payment, refund: &Refund) -> laravel::Result<()> {
+    let config = paypal::configured().or_abort(404)?;
+    let api = Client::connect(&config).await?;
+    if let Some(id) = refund.paypal_refund_id.as_deref() {
+        paypal::identifier(id).then_some(()).or_abort(502)?;
+        let current: PaypalRefund = api.get(&format!("/v2/payments/refunds/{id}")).await?;
+        (current.id == id).then_some(()).or_abort(502)?;
+        return record(
+            payment,
+            current.normalize(&payment.gateway_transaction_id)?,
+            Some(refund),
+        )
+        .await;
+    }
+    let issued = refund.created_at.or_abort(409)?;
+    if laravel::now().timestamp().as_second() - issued.as_second() >= 5 * 3600 {
+        laravel::validation::invalid!(amount => "Check this refund in PayPal before attempting another refund.");
+    }
+    let key = refund.request_key.as_deref().or_abort(409)?;
+    valid_transaction(payment).then_some(()).or_abort(502)?;
+    let current: PaypalRefund = api.post(&format!("/v2/payments/captures/{}/refund", payment.gateway_transaction_id), key,
+        serde_json::json!({
+            "custom_id": key, "amount": { "currency_code": payment.currency, "value": paypal::display_amount(refund.amount_minor) }
+        })).await?;
+    record(
+        payment,
+        current.normalize(&payment.gateway_transaction_id)?,
+        Some(refund),
+    )
+    .await
+}
+
+pub(super) async fn paypal_changed(api: &Client, event: &serde_json::Value) -> laravel::Result<()> {
+    let Some(id) = event
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| paypal::identifier(id))
+    else {
+        return Ok(());
+    };
+    let current: PaypalRefund = api.get(&format!("/v2/payments/refunds/{id}")).await?;
+    (current.id == id).then_some(()).or_abort(502)?;
+    let payment = if let Some(capture) = current.capture() {
+        managed()
+            .filter(col("payment_gateway").eq("paypal") & col("gateway_transaction_id").eq(capture))
+            .first::<Payment>()
+            .await?
+    } else if let Some(key) = current.custom_id.as_deref().filter(|key| key.starts_with("SH-REFUND-")) {
+        let origin = db::table("payment_refunds")
+            .filter(col("request_key").eq(key))
+            .select(["payment_id"]);
+        managed()
+            .filter(col("payment_gateway").eq("paypal") & col("id").is_in(origin))
+            .first::<Payment>()
+            .await?
+    } else {
+        None
+    };
+    if let Some(payment) = payment {
+        let confirmed = current.normalize(&payment.gateway_transaction_id)?;
+        record(&payment, confirmed, None).await?;
+    }
+    Ok(())
+}
+
+impl PaypalRefund {
+    fn capture(&self) -> Option<String> {
+        self.links
+            .iter()
+            .filter(|link| link.rel == "up")
+            .filter_map(|link| url::Url::parse(&link.href).ok())
+            .find_map(|url| {
+                url.path()
+                    .strip_prefix("/v2/payments/captures/")
+                    .filter(|id| paypal::identifier(id))
+                    .map(str::to_owned)
+            })
+    }
+
+    fn normalize(self, capture: &str) -> laravel::Result<GatewayRefund> {
+        self.capture()
+            .is_none_or(|id| id == capture)
+            .then_some(())
+            .or_abort(502)?;
+        let status = match self.status.as_str() {
+            "COMPLETED" => "succeeded",
+            "PENDING" => "pending",
+            "CANCELLED" => "canceled",
+            "FAILED" => "failed",
+            _ => return Err(laravel::abort(502)),
+        };
+        Ok(GatewayRefund {
+            id: self.id,
+            amount: parse_amount(&self.amount.value).or_abort(502)?,
+            currency: self.amount.currency_code,
+            payment_intent: Some(capture.to_owned()),
+            status: status.to_owned(),
+            reason: None,
+            metadata: RefundMetadata {
+                saliksikhub_refund: self.custom_id,
+            },
+        })
+    }
+}
+
+pub(super) fn parse_amount(text: &str) -> Option<i64> {
     let (major, fraction) = text.trim().split_once('.').unwrap_or((text.trim(), ""));
     if major.is_empty()
         || major.len() > 8

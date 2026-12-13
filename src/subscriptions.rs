@@ -54,7 +54,10 @@ pub(crate) fn term_end(start: Date, months: i64) -> laravel::Result<Date> {
 fn online_terms(journal: i64, reader: u64) -> db::Builder {
     let paid = db::table("subscription_checkouts").filter(col("payment_id").eq(col("s.payment_id")));
     let refunded = db::table("payments")
-        .filter(col("id").eq(col("s.payment_id")) & col("stripe_session_id").is_not_null())
+        .filter(
+            col("id").eq(col("s.payment_id"))
+                & (col("stripe_session_id").is_not_null() | col("paypal_order_id").is_not_null()),
+        )
         .filter(col("status").eq("refunded"));
     active(journal)
         .filter(col("t.subscription_type").eq("individual") & col("s.user_id").eq(reader))

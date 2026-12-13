@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::time::{Timestamp, civil::Date};
 use serde::Serialize;
 
-use super::{Checkout, NewCheckout, checkout_config, reserve, stripe};
+use super::{Checkout, NewCheckout, choose_gateway, gateways, open, reserve};
 use crate::subscriptions::{access_through, term_end};
 
 pub(super) const KIND: &str = "subscription_fee";
@@ -25,6 +25,7 @@ pub(crate) struct Pending {
     amount_minor: i64,
     currency: String,
     duration_months: i64,
+    gateway: String,
 }
 
 #[laravel::input]
@@ -37,24 +38,26 @@ pub(crate) struct Review {
     #[validate(min_value(1), max_value(120))]
     duration_months: i64,
     access_through: Option<Date>,
+    #[validate(one_of("stripe", "paypal"))]
+    gateway: Option<String>,
 }
 
 pub(crate) async fn available(journal: i64) -> laravel::Result<Vec<Offer>> {
-    if checkout_config().is_none() {
+    if gateways().is_empty() {
         return Ok(Vec::new());
     }
     offers(journal).order_by("sequence").order_by("id").get().await
 }
 
 pub(crate) async fn is_available(journal: i64) -> laravel::Result<bool> {
-    if checkout_config().is_none() {
+    if gateways().is_empty() {
         return Ok(false);
     }
     offers(journal).exists().await
 }
 
 pub(crate) async fn pending(journal: i64, account: u64) -> laravel::Result<Option<Pending>> {
-    if checkout_config().is_none() {
+    if gateways().is_empty() {
         return Ok(None);
     }
     open_checkout(journal, account)
@@ -65,17 +68,18 @@ pub(crate) async fn pending(journal: i64, account: u64) -> laravel::Result<Optio
             "p.amount_minor",
             "p.currency",
             "c.duration_months",
+            "p.payment_gateway as gateway",
         ])
         .first()
         .await
 }
 
 pub(crate) async fn start(journal: i64, plan: i64, account: u64, review: Review) -> laravel::Result<Option<String>> {
-    let config = checkout_config().or_abort(404)?;
     let checkout = db::transaction(async |_| {
         let user = db::table("users").filter(col("id").eq(account));
         user.lock_for_update().value::<u64>("id").await?.or_abort(404)?;
         if let Some(checkout) = open_checkout(journal, account).first::<Checkout>().await? {
+            choose_gateway(review.gateway.as_deref(), Some(&checkout.payment_gateway))?;
             let (selected, months) = purchase(checkout.id).await?;
             if selected != plan {
                 laravel::validation::invalid!(amount_minor => "Finish the checkout already in progress for this journal.");
@@ -99,13 +103,14 @@ pub(crate) async fn start(journal: i64, plan: i64, account: u64, review: Review)
         let checkout = reserve(NewCheckout {
             account, journal, manuscript: None, kind: KIND, title: &title,
             key: &checkout_key(journal, account), amount: offer.cost_minor, currency: &offer.currency,
+            gateway: choose_gateway(review.gateway.as_deref(), None)?,
         }).await?;
         db::table("subscription_checkouts").insert(values! {
             payment_id: checkout.id, subscription_type_id: offer.id, duration_months: offer.duration_months,
         }).await?;
         Ok(checkout)
     }).await?;
-    stripe::start(&config, &checkout).await
+    open(&checkout).await
 }
 
 pub(super) async fn fulfill(checkout: &Checkout, now: Timestamp) -> laravel::Result<()> {

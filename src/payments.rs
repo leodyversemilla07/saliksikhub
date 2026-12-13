@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::config::services::{ManuscriptFees, Stripe};
 
+pub(crate) mod paypal;
 pub(crate) mod refunds;
 pub(crate) mod stripe;
 pub(crate) mod subscriptions;
@@ -73,6 +74,7 @@ pub(crate) struct FeeOption {
     title: &'static str,
     amount_minor: i64,
     currency: String,
+    gateways: Vec<&'static str>,
 }
 
 #[derive(db::FromRow)]
@@ -89,10 +91,13 @@ pub(super) struct Checkout {
     description: String,
     expires_at: Timestamp,
     stripe_session_id: Option<String>,
+    payment_gateway: String,
+    paypal_order_id: Option<String>,
+    paypal_capture_started_at: Option<Timestamp>,
 }
 
 pub(crate) async fn available(manuscript: i64, status: &str) -> laravel::Result<Vec<FeeOption>> {
-    let Some((_, settings, currency)) = setup() else {
+    let Some((settings, currency)) = setup() else {
         return Ok(Vec::new());
     };
     let mut options = Vec::new();
@@ -103,15 +108,19 @@ pub(crate) async fn available(manuscript: i64, status: &str) -> laravel::Result<
         {
             let pending = db::table("payments")
                 .filter(col("checkout_key").eq(fee.checkout_key(manuscript)) & col("status").eq("pending"))
-                .select(["amount_minor", "currency"])
-                .first::<(i64, String)>()
+                .select(["amount_minor", "currency", "payment_gateway"])
+                .first::<(i64, String, String)>()
                 .await?;
-            let (amount, currency) = pending.unwrap_or_else(|| (configured, currency.clone()));
+            let (amount, currency, gateway) = match pending {
+                Some((amount, currency, gateway)) => (amount, currency, Some(gateway)),
+                None => (configured, currency.clone(), None),
+            };
             options.push(FeeOption {
                 key: fee.key(),
                 title: fee.title(),
                 amount_minor: amount,
                 currency,
+                gateways: gateways_for(gateway.as_deref()),
             });
         }
     }
@@ -123,10 +132,11 @@ pub(crate) async fn start(
     journal: i64,
     account: u64,
     fee: Fee,
-    agreed_amount: i64,
-    agreed_currency: &str,
+    agreed: (i64, &str),
+    requested_gateway: Option<&str>,
 ) -> laravel::Result<Option<String>> {
-    let (stripe, settings, currency) = setup().or_abort(404)?;
+    let (settings, currency) = setup().or_abort(404)?;
+    let (agreed_amount, agreed_currency) = agreed;
     let amount = fee.price(&settings).or_abort(404)?;
     let checkout = db::transaction(async |_| {
         let status = db::table("manuscripts")
@@ -143,6 +153,7 @@ pub(crate) async fn start(
         let key = fee.checkout_key(manuscript);
         let existing = db::table("payments").filter(col("checkout_key").eq(&key) & col("user_id").eq(account));
         if let Some(checkout) = existing.clone().first::<Checkout>().await? {
+            choose_gateway(requested_gateway, Some(&checkout.payment_gateway))?;
             check_price(
                 checkout.amount_minor,
                 &checkout.currency,
@@ -169,6 +180,7 @@ pub(crate) async fn start(
             key: &key,
             amount,
             currency: &currency,
+            gateway: choose_gateway(requested_gateway, None)?,
         })
         .await?;
         Ok(Some(checkout))
@@ -178,7 +190,7 @@ pub(crate) async fn start(
         return Ok(None);
     };
     (checkout.status == "pending").then_some(()).or_abort(409)?;
-    stripe::start(&stripe, &checkout).await
+    open(&checkout).await
 }
 
 struct NewCheckout<'a> {
@@ -190,6 +202,7 @@ struct NewCheckout<'a> {
     key: &'a str,
     amount: i64,
     currency: &'a str,
+    gateway: &'static str,
 }
 
 async fn reserve(charge: NewCheckout<'_>) -> laravel::Result<Checkout> {
@@ -198,7 +211,7 @@ async fn reserve(charge: NewCheckout<'_>) -> laravel::Result<Checkout> {
     let id = db::table("payments").insert_get_id(values! {
         user_id: charge.account, journal_id: charge.journal, manuscript_id: charge.manuscript,
         payment_type: charge.kind, transaction_id: format!("SH-{}", laravel::str::ulid()),
-        amount_minor: charge.amount, currency: charge.currency, status: "pending", payment_gateway: "stripe",
+        amount_minor: charge.amount, currency: charge.currency, status: "pending", payment_gateway: charge.gateway,
         checkout_key: charge.key, description: charge.title, expires_at: expires, created_at: now, updated_at: now,
     }, "id").await?;
     db::table("payments")
@@ -232,12 +245,65 @@ fn check_price(amount: i64, currency: &str, agreed_amount: i64, agreed_currency:
     Ok(())
 }
 
-fn setup() -> Option<(Stripe, ManuscriptFees, String)> {
+fn setup() -> Option<(ManuscriptFees, String)> {
     let config = laravel::config();
-    let stripe = checkout_config()?;
     let settings = config.section::<ManuscriptFees>();
     let currency = settings.currency.to_ascii_uppercase();
-    supported_currency(&currency).then(|| (stripe, settings.clone(), currency))
+    (supported_currency(&currency) && !gateways().is_empty()).then(|| (settings.clone(), currency))
+}
+
+pub(crate) fn gateways() -> Vec<&'static str> {
+    [
+        checkout_config().map(|_| "stripe"),
+        paypal::configured().map(|_| "paypal"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn gateways_for(existing: Option<&str>) -> Vec<&'static str> {
+    gateways()
+        .into_iter()
+        .filter(|gateway| existing.is_none_or(|existing| existing == *gateway))
+        .collect()
+}
+
+fn choose_gateway(requested: Option<&str>, existing: Option<&str>) -> laravel::Result<&'static str> {
+    let selection = requested.or(existing);
+    let available = gateways_for(existing);
+    let Some(gateway) = available
+        .into_iter()
+        .find(|gateway| selection.is_none_or(|selected| selected == *gateway))
+    else {
+        laravel::validation::invalid!(gateway => "Choose an available payment method or finish your existing checkout.");
+    };
+    Ok(gateway)
+}
+
+async fn open(checkout: &Checkout) -> laravel::Result<Option<String>> {
+    match checkout.payment_gateway.as_str() {
+        "stripe" => stripe::start(&checkout_config().or_abort(404)?, checkout).await,
+        "paypal" => paypal::start(&paypal::configured().or_abort(404)?, checkout).await,
+        _ => Err(laravel::abort(404)),
+    }
+}
+
+async fn complete(entry: db::Builder, checkout: &Checkout, transaction: &str, method: &str) -> laravel::Result<()> {
+    let now = laravel::now().timestamp();
+    let checkout_key = if checkout.payment_type == subscriptions::KIND {
+        subscriptions::fulfill(checkout, now).await?;
+        None
+    } else {
+        checkout.checkout_key.as_deref()
+    };
+    entry
+        .update(values! {
+            status: "completed", gateway_transaction_id: transaction, payment_method: method,
+            checkout_key: checkout_key, paid_at: now, updated_at: now,
+        })
+        .await?;
+    Ok(())
 }
 
 fn checkout_config() -> Option<Stripe> {

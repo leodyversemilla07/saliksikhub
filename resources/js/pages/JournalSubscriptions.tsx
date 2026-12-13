@@ -1,4 +1,5 @@
 import { Form, Link } from '@inertiajs/react';
+import CheckoutGateway from '@/components/CheckoutGateway';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
@@ -18,6 +19,7 @@ type Pending = {
     amount_minor: number;
     currency: string;
     duration_months: number;
+    gateway: string;
 };
 
 function CheckoutForm({
@@ -28,6 +30,7 @@ function CheckoutForm({
     months,
     accessThrough,
     label,
+    gateways,
 }: {
     journal: number;
     plan: number;
@@ -36,6 +39,7 @@ function CheckoutForm({
     months: number;
     accessThrough: string | null;
     label: string;
+    gateways: string[];
 }) {
     return (
         <Form
@@ -49,7 +53,8 @@ function CheckoutForm({
                     <input type="hidden" name="currency" value={currency} />
                     <input type="hidden" name="duration_months" value={months} />
                     <input type="hidden" name="access_through" value={accessThrough ?? ''} />
-                    <Button type="submit" disabled={processing}>
+                    <CheckoutGateway gateways={gateways} error={errors.gateway} />
+                    <Button type="submit" disabled={processing || gateways.length === 0}>
                         {label}
                     </Button>
                     {errors.amount_minor && (
@@ -83,12 +88,14 @@ export default function JournalSubscriptions({
     pending,
     accessThrough,
     accountState,
+    gateways,
 }: {
     journal: Journal;
     offers: Offer[];
     pending: Pending | null;
     accessThrough: string | null;
     accountState: 'guest' | 'unverified' | 'verified';
+    gateways: string[];
 }) {
     return (
         <JournalLayout journal={journal} title="Journal subscriptions">
@@ -128,6 +135,7 @@ export default function JournalSubscriptions({
                             months={pending.duration_months}
                             accessThrough={accessThrough}
                             label="Resume checkout"
+                            gateways={gateways.filter((gateway) => gateway === pending.gateway)}
                         />
                     </CardContent>
                 </Card>
@@ -166,6 +174,7 @@ export default function JournalSubscriptions({
                                             currency={offer.currency}
                                             months={offer.duration_months}
                                             accessThrough={accessThrough}
+                                            gateways={gateways}
                                             label={accessThrough ? 'Continue to renewal' : 'Continue to checkout'}
                                         />
                                     )}

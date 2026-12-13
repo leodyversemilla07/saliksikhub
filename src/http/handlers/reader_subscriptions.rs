@@ -49,7 +49,7 @@ pub async fn index(user: Authenticated<User>, Query(filters): Query<Filters>) ->
         .add_select([
             db::raw!("CASE WHEN j.is_active THEN j.id ELSE NULL END").alias("journal_id"),
             db::raw!(
-                "CASE WHEN p.status = 'refunded' AND p.stripe_session_id IS NOT NULL THEN 'refunded' ELSE s.status END"
+                "CASE WHEN p.status = 'refunded' AND (p.stripe_session_id IS NOT NULL OR p.paypal_order_id IS NOT NULL) THEN 'refunded' ELSE s.status END"
             )
             .alias("status"),
         ])
@@ -95,6 +95,7 @@ pub async fn show(Params(id): Params<i64>, request: Request) -> laravel::Result<
         "JournalSubscriptions",
         props! {
             journal => journal, offers => offers, pending => pending, accessThrough => access, accountState => state,
+            gateways => crate::payments::gateways(),
         },
     )))
 }

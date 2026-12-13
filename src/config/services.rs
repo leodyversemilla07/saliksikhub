@@ -53,6 +53,18 @@ pub struct Stripe {
 }
 
 #[derive(Clone, Section)]
+pub struct Paypal {
+    #[env("PAYPAL_CLIENT_ID")]
+    pub client_id: Option<String>,
+    #[env("PAYPAL_SECRET")]
+    pub secret: Option<String>,
+    #[env("PAYPAL_WEBHOOK_ID")]
+    pub webhook_id: Option<String>,
+    #[env("PAYPAL_MODE", default = "sandbox")]
+    pub mode: String,
+}
+
+#[derive(Clone, Section)]
 pub struct ManuscriptFees {
     #[env("SUBMISSION_FEE_MINOR")]
     pub submission: Option<i64>,

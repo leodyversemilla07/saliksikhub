@@ -20,6 +20,7 @@ pub mod oai;
 pub mod passwords;
 pub mod payment_history;
 pub mod payment_refunds;
+pub mod paypal_checkout;
 pub mod production;
 pub mod profile;
 pub mod publication_versions;

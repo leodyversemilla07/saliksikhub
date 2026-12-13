@@ -17,14 +17,14 @@ function inProgress(refund: Refund) {
     return ['requesting', 'pending', 'requires_action'].includes(refund.status);
 }
 
-function statusLabel(status: string) {
+function statusLabel(status: string, provider: string) {
     switch (status) {
         case 'requesting':
-            return 'Awaiting Stripe confirmation';
+            return `Awaiting ${provider} confirmation`;
         case 'requires_action':
-            return 'Action required in Stripe';
+            return `Action required in ${provider}`;
         case 'not_found':
-            return 'No refund found in Stripe';
+            return `No refund found in ${provider}`;
         default:
             return status.replaceAll('_', ' ');
     }
@@ -47,6 +47,7 @@ export default function PaymentRefunds({
         amount_minor: number;
         refunded_minor: number;
         reference: string | null;
+        provider: string;
     };
     refunds: Refund[];
     paymentsPath: string;
@@ -81,7 +82,7 @@ export default function PaymentRefunds({
                 {enabled && remaining > 0 && !pending && (
                     <Card>
                         <CardHeader>
-                            <CardTitle>Issue a Stripe refund</CardTitle>
+                            <CardTitle>Issue a {payment.provider} refund</CardTitle>
                         </CardHeader>
                         <CardContent>
                             {subscription && (
@@ -136,7 +137,9 @@ export default function PaymentRefunds({
                     </Card>
                 )}
                 {!enabled && remaining > 0 && (
-                    <p className="text-sm text-muted-foreground">Stripe refunds are currently unavailable.</p>
+                    <p className="text-sm text-muted-foreground">
+                        {payment.provider} refunds are currently unavailable.
+                    </p>
                 )}
                 {refunds.length > 0 && (
                     <section aria-labelledby="refund-history" className="grid gap-3">
@@ -151,7 +154,7 @@ export default function PaymentRefunds({
                                             {money(refund.amount_minor, payment.currency)}
                                         </span>
                                         <Badge variant="outline" className="capitalize">
-                                            {statusLabel(refund.status)}
+                                            {statusLabel(refund.status, payment.provider)}
                                         </Badge>
                                         {refund.created_at && (
                                             <span className="text-muted-foreground">
@@ -177,7 +180,7 @@ export default function PaymentRefunds({
                                                     >
                                                         {refund.status === 'requesting'
                                                             ? 'Retry refund'
-                                                            : 'Check Stripe status'}
+                                                            : `Check ${payment.provider} status`}
                                                     </Button>
                                                     {errors.amount && (
                                                         <p className="mt-2 text-destructive" role="alert">

@@ -101,7 +101,7 @@ async fn render(
             "j.name as journal_name",
             "u.name as payer",
         ])
-        .add_select([db::raw!("p.stripe_session_id IS NOT NULL AND p.gateway_transaction_id IS NOT NULL AND p.payment_gateway = 'stripe' AND p.status IN ('completed', 'refunded')").alias("refund_history")])
+        .add_select([db::raw!("CASE WHEN p.gateway_transaction_id IS NOT NULL AND p.status IN ('completed', 'refunded') AND ((p.payment_gateway = 'stripe' AND p.stripe_session_id IS NOT NULL) OR (p.payment_gateway = 'paypal' AND p.paypal_order_id IS NOT NULL)) THEN TRUE ELSE FALSE END").alias("refund_history")])
         .order_by(col("p.id").desc())
         .for_page(page, 20)
         .get()

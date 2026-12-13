@@ -1,4 +1,5 @@
 import { Form, Link } from '@inertiajs/react';
+import CheckoutGateway from '@/components/CheckoutGateway';
 import { Authors } from '@/components/publications';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -15,7 +16,7 @@ export default function Submission({
     journal: Journal;
     decision: Decision | null;
     canRevise: boolean;
-    fees: { key: string; title: string; amount_minor: number; currency: string }[];
+    fees: { key: string; title: string; amount_minor: number; currency: string; gateways: string[] }[];
     submission: {
         id: number;
         title: string;
@@ -96,7 +97,12 @@ export default function Submission({
                                     <>
                                         <input type="hidden" name="amount_minor" value={fee.amount_minor} />
                                         <input type="hidden" name="currency" value={fee.currency} />
-                                        <Button type="submit" variant="outline" disabled={processing}>
+                                        <CheckoutGateway gateways={fee.gateways} error={errors.gateway} />
+                                        <Button
+                                            type="submit"
+                                            variant="outline"
+                                            disabled={processing || fee.gateways.length === 0}
+                                        >
                                             {fee.title} · {fee.currency} {(fee.amount_minor / 100).toFixed(2)}
                                         </Button>
                                         {errors.amount_minor && (

@@ -31,8 +31,9 @@ pub(crate) async fn index(user: Authenticated<User>, Params(id): Params<i64>) ->
                 "amount_minor": payment.amount_minor,
                 "refunded_minor": refunded,
                 "reference": payment.transaction_id,
+            "provider": if payment.payment_gateway == "paypal" { "PayPal" } else { "Stripe" },
             }),
-            refunds => entries, paymentsPath => path, enabled => refunds::enabled(), subscription => subscription,
+            refunds => entries, paymentsPath => path, enabled => refunds::enabled(&payment.payment_gateway), subscription => subscription,
         },
     )
     .into_response();
@@ -50,7 +51,7 @@ pub(crate) async fn store(
     authorized(&user, id).await?;
     match refunds::submit(id, user.id, input).await {
         Err(error) if error.status() == StatusCode::BAD_GATEWAY => {
-            laravel::validation::invalid!(amount => "Stripe did not confirm the refund. Check the recorded attempt before retrying.");
+            laravel::validation::invalid!(amount => "The payment provider did not confirm the refund. Check the recorded attempt before retrying.");
         }
         other => other?,
     }

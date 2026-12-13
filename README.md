@@ -22,9 +22,10 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - Stripe Checkout for prepaid individual subscriptions and renewals
 - Stripe Checkout for manuscript fees and imported billing history
 - Full and partial refunds for payments made through Rust Stripe Checkout
+- PayPal Checkout and refunds for manuscript fees and prepaid subscriptions
 
-Additional galley formats, automatic subscription billing, PayPal checkout and
-refunds, and the production data transfer remain part of the migration.
+Additional galley formats, automatic subscription billing, renewal reminders,
+and the production data transfer remain part of the migration.
 
 ## Run locally
 
@@ -179,12 +180,12 @@ IP ranges. Platform administrators can assign plans that lack a journal under
 the chosen journal.
 
 Enable **Allow readers to buy this plan online** on a paid individual plan
-with online access. Checkout supports USD and PHP and uses the same Stripe
-credentials and webhook as manuscript fees. Online sales are off by default
+with online access. Checkout supports USD and PHP and uses the same payment
+provider configuration as manuscript fees. Online sales are off by default
 for existing plans.
 
 Verified readers can buy a fixed term from the journal's **Subscriptions**
-page and see their access dates in **My subscriptions**. Stripe confirmation
+page and see their access dates in **My subscriptions**. Payment confirmation
 creates one term for the journal and the signed-in buyer. A renewal starts
 the day after the reader's latest active or scheduled term ends. Each term
 uses the price and duration presented at checkout. Readers purchase each
@@ -212,6 +213,19 @@ app creates a replacement. Review any open legacy gateway transaction in its
 original dashboard before moving the same charge to the new flow.
 [Stripe Checkout fulfillment](https://docs.stripe.com/checkout/fulfillment) · [Webhook signing](https://docs.stripe.com/webhooks/signature)
 
+### PayPal Checkout
+
+Set `PAYPAL_CLIENT_ID`, `PAYPAL_SECRET`, and `PAYPAL_WEBHOOK_ID` from the
+same PayPal app. `PAYPAL_MODE` defaults to `sandbox` and also accepts
+`live`. With both providers configured, readers can choose Stripe or PayPal
+when starting a new checkout. An open checkout stays with its original provider.
+PayPal grants access after the app verifies the completed capture. Register
+`POST /api/webhooks/paypal` for `CHECKOUT.ORDER.APPROVED`,
+`PAYMENT.CAPTURE.PENDING`, `PAYMENT.CAPTURE.COMPLETED`,
+`PAYMENT.CAPTURE.DENIED`, `PAYMENT.CAPTURE.REFUNDED`,
+`PAYMENT.REFUND.PENDING`, and `PAYMENT.REFUND.FAILED`.
+[PayPal Orders API](https://developer.paypal.com/docs/api/orders/v2/) · [PayPal webhook events](https://developer.paypal.com/api/rest/webhooks/event-names/)
+
 Authors and other account holders can see their own records from
 **Payment history**. Journal administrators see payments attributed to their
 journal. Platform administrators can also see records with no journal.
@@ -222,18 +236,19 @@ the source backup and are reported as an omitted column.
 ### Refunds
 
 From a journal's **Payments** page, its managing editors and editors-in-chief
-can open the refund record for a Rust Stripe Checkout payment. Platform
+can open the refund record for a Stripe or PayPal payment made in the Rust app. Platform
 administrators can also use **Platform payments**. Enter the whole remaining
 balance or a partial amount in the payment currency. The refund goes to the
-original payment method. If Stripe's response is delayed, retry the recorded
-attempt or check its status from the same page. Once the retry window closes,
-the app looks for the original refund in Stripe before allowing another attempt.
+original payment method. If the provider's response is delayed, retry the recorded
+attempt or check its status from the same page. For an unconfirmed PayPal
+attempt past the retry window, check the PayPal activity and resend the
+corresponding webhook if PayPal recorded a refund.
 
-The payment history counts only Stripe-confirmed refunds. A confirmed full
+The payment history counts only provider-confirmed refunds. A confirmed full
 refund stops access from the corresponding purchased subscription term. Use
 the original gateway dashboard to refund legacy transactions. For Rust
 Checkout payments, refunds initiated in the Stripe Dashboard are reflected
-after Stripe sends the refund event. [Stripe refunds](https://docs.stripe.com/refunds)
+after Stripe sends the refund event. [Stripe refunds](https://docs.stripe.com/refunds) · [PayPal refunds](https://developer.paypal.com/docs/api/payments/v2/#captures_refund)
 
 ## Transfer legacy data
 

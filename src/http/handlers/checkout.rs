@@ -15,6 +15,8 @@ pub struct ConfirmFee {
     amount_minor: i64,
     #[validate(required, one_of("USD", "PHP"))]
     currency: String,
+    #[validate(one_of("stripe", "paypal"))]
+    gateway: Option<String>,
 }
 
 pub async fn store(
@@ -25,7 +27,15 @@ pub async fn store(
     submissions::require_author(&user)?;
     let journal = journals::current(form.request()).await?.or_abort(404)?;
     let fee = Fee::parse(&kind).or_abort(404)?;
-    let checkout = payments::start(manuscript, journal.id, user.id, fee, form.amount_minor, &form.currency).await?;
+    let checkout = payments::start(
+        manuscript,
+        journal.id,
+        user.id,
+        fee,
+        (form.amount_minor, &form.currency),
+        form.gateway.as_deref(),
+    )
+    .await?;
     match checkout {
         Some(url) => Ok(inertia::location(url)?.into_response()),
         None => Ok(Redirect::to("/payments").into_response()),

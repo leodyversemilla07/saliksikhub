@@ -49,7 +49,7 @@ export default function PaymentHistory({
             {checkout && (
                 <p role="status" className="mb-6 rounded-md border p-4">
                     {checkout === 'returned'
-                        ? 'This page shows the payment status once Stripe confirms it. If it is still pending, check again shortly.'
+                        ? 'This page shows the payment status once the payment provider confirms it. If it is still pending, check again shortly.'
                         : 'You left Checkout. Return to the manuscript or journal plan to resume a pending payment.'}
                 </p>
             )}

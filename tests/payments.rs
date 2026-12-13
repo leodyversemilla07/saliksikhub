@@ -877,3 +877,305 @@ async fn old_unconfirmed_refunds_are_checked_without_sending_a_new_refund(app: A
     .await;
     Ok(())
 }
+
+const PAYPAL: &str = "https://api-m.sandbox.paypal.com";
+const PAYPAL_APPROVAL: &str = "https://www.sandbox.paypal.com/checkoutnow?token=ORDERTEST";
+
+fn paypal_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://journals.example.test"),
+            ("STRIPE_SECRET", "sk_test_fixture"),
+            ("STRIPE_WEBHOOK_SECRET", SECRET),
+            ("PAYPAL_CLIENT_ID", "paypal-client-fixture"),
+            ("PAYPAL_SECRET", "paypal-secret-fixture"),
+            ("PAYPAL_WEBHOOK_ID", "PAYPALFIXTUREWEBHOOK"),
+            ("PAYPAL_MODE", "sandbox"),
+            ("SUBMISSION_FEE_MINOR", "1250"),
+        ])
+        .create()
+}
+
+#[laravel::test(app = paypal_app)]
+async fn paypal_capture_and_refund_require_provider_confirmation(app: Application) -> laravel::Result<()> {
+    let _disk = laravel::storage::fake("local")?;
+    let reader = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let editor = User::factory()
+        .state(|user, _| user.role("super_admin"))
+        .create()
+        .await?;
+    let journal = journal("paypal-reader").await?;
+    let plan = db::table("subscription_types").insert_get_id(values! {
+        journal_id: journal, name: "Online reader", currency: "USD", cost_minor: 1250_i64, duration_months: 1_i64,
+        subscription_type: "individual", self_service: true, format_online: true, is_active: true,
+    }, "id").await?;
+    let pdf = reader_pdf(journal, &reader).await?;
+    let store = format!("/journals/{journal}/subscriptions");
+    let action = format!("{store}/{plan}/checkout");
+    let review = [
+        ("amount_minor", "1250"),
+        ("currency", "USD"),
+        ("duration_months", "1"),
+        ("gateway", "paypal"),
+    ];
+
+    let reference = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let create_reference = reference.clone();
+    let approval_reference = reference.clone();
+    let pending_reference = reference.clone();
+    let refund_reference = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let requested_refund = refund_reference.clone();
+    let verified_refund = refund_reference.clone();
+    let http = client::fake()
+        .with(
+            &format!("{PAYPAL}/v1/oauth2/token"),
+            json!({ "access_token": "paypal-test-access" }),
+        )
+        .with(
+            &format!("{PAYPAL}/v1/notifications/verify-webhook-signature"),
+            client::sequence()
+                .push(json!({"verification_status": "FAILURE"}))
+                .push(json!({"verification_status": "SUCCESS"}))
+                .push(json!({"verification_status": "SUCCESS"})),
+        )
+        .with(
+            &format!("{PAYPAL}/v2/checkout/orders/ORDERTEST/capture"),
+            json!({"id": "ORDERTEST"}),
+        )
+        .with(
+            &format!("{PAYPAL}/v2/checkout/orders/ORDERTEST"),
+            client::sequence()
+                .push(move |_: &client::Request| paypal_order(&approval_reference.lock().unwrap(), "APPROVED", None))
+                .push(move |_: &client::Request| {
+                    paypal_order(&pending_reference.lock().unwrap(), "COMPLETED", Some("PENDING"))
+                }),
+        )
+        .with(
+            &format!("{PAYPAL}/v2/checkout/orders"),
+            move |request: &client::Request| {
+                let data = request.data();
+                let charge = &data["purchase_units"][0];
+                assert_eq!(charge["amount"]["value"], "12.50");
+                assert_eq!(charge["amount"]["currency_code"], "USD");
+                assert_eq!(data["intent"], "CAPTURE");
+                let reference = charge["custom_id"].as_str().unwrap();
+                assert!(request.has_header("PayPal-Request-Id", reference));
+                *create_reference.lock().unwrap() = reference.to_owned();
+                json!({ "id": "ORDERTEST", "status": "PAYER_ACTION_REQUIRED", "links": [
+                { "rel": "payer-action", "href": PAYPAL_APPROVAL },
+            ] })
+            },
+        )
+        .with(
+            &format!("{PAYPAL}/v2/payments/captures/CAPTURETEST/refund"),
+            move |request: &client::Request| {
+                let data = request.data();
+                assert_eq!(data["amount"]["value"], "12.50");
+                let key = data["custom_id"].as_str().unwrap();
+                assert!(request.has_header("PayPal-Request-Id", key));
+                *requested_refund.lock().unwrap() = key.to_owned();
+                paypal_refund("PENDING", key)
+            },
+        )
+        .with(
+            &format!("{PAYPAL}/v2/payments/refunds/REFUNDTEST"),
+            move |_: &client::Request| paypal_refund("COMPLETED", &verified_refund.lock().unwrap()),
+        )
+        .with(
+            &format!("{PAYPAL}/v2/payments/captures/CAPTURETEST"),
+            json!({
+                "id": "CAPTURETEST", "status": "COMPLETED", "amount": {"currency_code": "USD", "value": "12.50"},
+            }),
+        )
+        .prevent_stray_requests();
+
+    app.get(&store)
+        .await
+        .assert_inertia()
+        .equals("gateways", json!(["stripe", "paypal"]));
+    app.post(&action)
+        .acting_as(&reader)
+        .header("X-Inertia", "true")
+        .form(review)
+        .await
+        .assert_status(409)
+        .assert_header("X-Inertia-Location", PAYPAL_APPROVAL);
+    let mut wrong_provider = review;
+    wrong_provider[3].1 = "stripe";
+    app.post(&action)
+        .acting_as(&reader)
+        .form(wrong_provider)
+        .await
+        .assert_invalid(&["gateway"]);
+    let payment: i64 = db::table("payments")
+        .filter(col("paypal_order_id").eq("ORDERTEST"))
+        .value("id")
+        .await?
+        .unwrap();
+    let path = format!("/payments/paypal/{payment}/return?token=ORDERTEST");
+    app.get(&path).acting_as(&stranger).await.assert_status(404);
+    app.get(format!("/payments/paypal/{payment}/return?token=WRONGORDER"))
+        .acting_as(&reader)
+        .await
+        .assert_status(404);
+    app.get(&path)
+        .acting_as(&reader)
+        .await
+        .assert_redirect_to(format!("/payments?checkout=returned&payment={payment}"));
+    let reference = reference.lock().unwrap().clone();
+    http.assert_sent(|request| {
+        request.method() == Method::POST
+            && request.url().ends_with("/ORDERTEST/capture")
+            && request.has_header("PayPal-Request-Id", &format!("{reference}-CAP"))
+    });
+    app.assert_database_has(
+        "payments",
+        json!({ "id": payment, "status": "pending", "gateway_transaction_id": "CAPTURETEST" }),
+    )
+    .await;
+    app.assert_database_count("subscriptions", 0).await;
+
+    let completed = json!({"event_type": "PAYMENT.CAPTURE.COMPLETED", "resource": {
+        "id": "CAPTURETEST", "supplementary_data": { "related_ids": { "order_id": "ORDERTEST" } }
+    }});
+    app.post("/api/webhooks/paypal")
+        .json(completed.clone())
+        .await
+        .assert_status(400);
+    paypal_event(&app, completed.clone()).await.assert_status(400);
+    app.get(&pdf).acting_as(&reader).await.assert_status(404);
+    paypal_event(&app, completed).await.assert_no_content();
+    app.get(&pdf).acting_as(&reader).await.assert_ok();
+    app.assert_database_count("subscriptions", 1).await;
+    app.assert_database_has(
+        "payments",
+        json!({ "id": payment, "status": "completed", "payment_gateway": "paypal" }),
+    )
+    .await;
+
+    let refund = format!("/admin/payments/{payment}/refunds");
+    app.get(&refund)
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("payment.provider", "PayPal");
+    app.post(&refund)
+        .acting_as(&editor)
+        .form([("amount", "12.50"), ("expected_refunded_minor", "0")])
+        .await
+        .assert_redirect_to(&refund);
+    app.assert_database_has(
+        "payment_refunds",
+        json!({
+            "payment_id": payment, "paypal_refund_id": "REFUNDTEST", "status": "pending",
+        }),
+    )
+    .await;
+    app.get(&pdf).acting_as(&reader).await.assert_ok();
+    paypal_event(
+        &app,
+        json!({"event_type": "PAYMENT.CAPTURE.REFUNDED", "resource": {"id": "REFUNDTEST"}}),
+    )
+    .await
+    .assert_no_content();
+    app.assert_database_has(
+        "payments",
+        json!({ "id": payment, "status": "refunded", "refunded_amount_minor": 1250 }),
+    )
+    .await;
+    app.get(&pdf).acting_as(&reader).await.assert_status(404);
+    app.get("/my/subscriptions")
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("terms.0.status", "refunded");
+    Ok(())
+}
+
+#[laravel::test(app = paypal_app)]
+async fn paypal_manuscript_checkout_can_be_cancelled_before_capture(app: Application) -> laravel::Result<()> {
+    let journal = journal("paypal-author").await?;
+    let author = User::factory().state(|user, _| user.role("author")).create().await?;
+    let manuscript = manuscript(journal, &author).await?;
+    let session = json!({ "selected_journal_id": journal });
+    let path = format!("/author/manuscripts/{manuscript}/payments/submission_fee");
+    let http = client::fake()
+        .with(
+            &format!("{PAYPAL}/v1/oauth2/token"),
+            json!({"access_token": "paypal-test-access"}),
+        )
+        .with(
+            &format!("{PAYPAL}/v2/checkout/orders"),
+            json!({
+                "id": "ORDERTEST", "status": "CREATED", "links": [{"rel": "approve", "href": PAYPAL_APPROVAL}]
+            }),
+        )
+        .prevent_stray_requests();
+    app.post(&path)
+        .acting_as(&author)
+        .with_session(session)
+        .header("X-Inertia", "true")
+        .form([("amount_minor", "1250"), ("currency", "USD"), ("gateway", "paypal")])
+        .await
+        .assert_status(409)
+        .assert_header("X-Inertia-Location", PAYPAL_APPROVAL);
+    let (payment, reference): (i64, String) = db::table("payments")
+        .filter(col("paypal_order_id").eq("ORDERTEST"))
+        .select(["id", "transaction_id"])
+        .first()
+        .await?
+        .unwrap();
+    app.get(format!("/payments/paypal/{payment}/cancel?reference=incorrect"))
+        .acting_as(&author)
+        .await
+        .assert_status(404);
+    app.get(format!("/payments/paypal/{payment}/cancel?reference={reference}"))
+        .acting_as(&author)
+        .await
+        .assert_redirect_to("/payments?checkout=cancelled");
+    app.get(format!("/payments/paypal/{payment}/return?token=ORDERTEST"))
+        .acting_as(&author)
+        .await
+        .assert_redirect_to(format!("/payments?checkout=returned&payment={payment}"));
+    app.assert_database_has(
+        "payments",
+        json!({ "id": payment, "status": "cancelled", "checkout_key": null }),
+    )
+    .await;
+    http.assert_sent_count(2);
+    Ok(())
+}
+
+fn paypal_order(reference: &str, status: &str, capture: Option<&str>) -> serde_json::Value {
+    json!({
+        "id": "ORDERTEST", "status": status,
+        "purchase_units": [{
+            "custom_id": reference, "amount": {"currency_code": "USD", "value": "12.50"},
+            "payments": capture.map(|status| json!({"captures": [{
+                "id": "CAPTURETEST", "status": status, "amount": {"currency_code": "USD", "value": "12.50"},
+            }]})),
+        }],
+    })
+}
+
+fn paypal_refund(status: &str, key: &str) -> serde_json::Value {
+    json!({
+        "id": "REFUNDTEST", "status": status, "custom_id": key, "amount": {"currency_code": "USD", "value": "12.50"},
+        "links": [{"rel": "up", "href": format!("{PAYPAL}/v2/payments/captures/CAPTURETEST")}],
+    })
+}
+
+async fn paypal_event(app: &Application, event: serde_json::Value) -> laravel::testing::TestResponse {
+    app.post("/api/webhooks/paypal")
+        .header("PayPal-Auth-Algo", "SHA256withRSA")
+        .header(
+            "PayPal-Cert-Url",
+            "https://api.sandbox.paypal.com/v1/notifications/certs/CERT-FIXTURE",
+        )
+        .header("PayPal-Transmission-Id", "fixture-id")
+        .header("PayPal-Transmission-Sig", "fixture-signature")
+        .header("PayPal-Transmission-Time", "2026-12-13T12:00:00Z")
+        .json(event)
+        .await
+}
