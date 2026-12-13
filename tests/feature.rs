@@ -279,6 +279,44 @@ async fn installation_creates_a_single_initial_admin_who_can_sign_in(app: Applic
         .assert_guest();
 }
 
+fn proxy_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://journals.example.test"),
+            ("APP_TRUSTED_PROXIES", "10.0.0.2"),
+        ])
+        .create()
+}
+
+#[laravel::test(app = proxy_app)]
+async fn admin_sign_in_keeps_the_public_https_url_behind_a_trusted_proxy(app: Application) -> laravel::Result<()> {
+    let admin = User::factory()
+        .state(|user, _| user.role("super_admin"))
+        .create()
+        .await?;
+    let via_proxy = |request: laravel::testing::TestRequest| {
+        request
+            .with_ip([10, 0, 0, 2])
+            .header("Host", "internal.example.test")
+            .header("X-Forwarded-Proto", "https")
+            .header("X-Forwarded-Host", "journals.example.test")
+    };
+    let signed_in = via_proxy(app.post("/login"))
+        .form([("email", admin.email.as_str()), ("password", "password")])
+        .await;
+    signed_in
+        .assert_authenticated_as(&admin)
+        .assert_header("location", "https://journals.example.test/dashboard");
+    via_proxy(app.get("/dashboard"))
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Dashboard")
+        .equals("role", "super_admin");
+    Ok(())
+}
+
 #[laravel::test]
 async fn registration_only_grants_public_roles_and_has_to_be_verified(app: Application) -> laravel::Result<()> {
     use laravel::auth::VerificationEmail;

@@ -48,6 +48,11 @@ Open [first-run setup](http://127.0.0.1:3000/install) to create the initial
 administrator and journal. With the database queue, run `cargo run -- queue:work`
 in another terminal to process verification and reset emails.
 
+When a reverse proxy terminates HTTPS, set `APP_URL` to the external HTTPS
+URL and `APP_TRUSTED_PROXIES` to the proxy's comma-separated IP addresses or
+CIDR ranges. Laravel uses the trusted proxy's forwarded scheme and host for
+sign-in redirects and generated URLs. [Laravel for Rust trusted proxies](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/middleware.md)
+
 Run `cargo run -- schedule:work` in development to release scheduled versions
 and process subscription renewals and reminders.
 In a self-hosted deployment, run `./saliksikhub schedule:run` every minute from
