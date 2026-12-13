@@ -26,6 +26,7 @@ pub(crate) struct Pending {
     currency: String,
     duration_months: i64,
     gateway: String,
+    save_card: bool,
 }
 
 #[laravel::input]
@@ -40,6 +41,7 @@ pub(crate) struct Review {
     access_through: Option<Date>,
     #[validate(one_of("stripe", "paypal"))]
     gateway: Option<String>,
+    save_card: Option<bool>,
 }
 
 pub(crate) async fn available(journal: i64) -> laravel::Result<Vec<Offer>> {
@@ -62,6 +64,7 @@ pub(crate) async fn pending(journal: i64, account: u64) -> laravel::Result<Optio
     }
     open_checkout(journal, account)
         .join("subscription_checkouts as c", col("c.payment_id").eq(col("p.id")))
+        .filter(col("c.renewing_subscription_id").is_null())
         .select([
             "c.subscription_type_id as plan_id",
             "p.description as name",
@@ -69,19 +72,27 @@ pub(crate) async fn pending(journal: i64, account: u64) -> laravel::Result<Optio
             "p.currency",
             "c.duration_months",
             "p.payment_gateway as gateway",
+            "c.save_card",
         ])
         .first()
         .await
 }
 
 pub(crate) async fn start(journal: i64, plan: i64, account: u64, review: Review) -> laravel::Result<Option<String>> {
+    let save_card = review.save_card.unwrap_or_default();
     let checkout = db::transaction(async |_| {
         let user = db::table("users").filter(col("id").eq(account));
         user.lock_for_update().value::<u64>("id").await?.or_abort(404)?;
         if let Some(checkout) = open_checkout(journal, account).first::<Checkout>().await? {
+            let (selected, months, saved, automatic): (i64, i64, bool, Option<i64>) = db::table("subscription_checkouts")
+                .filter(col("payment_id").eq(checkout.id))
+                .select(["subscription_type_id", "duration_months", "save_card", "renewing_subscription_id"])
+                .first().await?.or_abort(409)?;
+            if automatic.is_some() {
+                laravel::validation::invalid!(amount_minor => "An automatic payment is already in progress for this journal.");
+            }
             choose_gateway(review.gateway.as_deref(), Some(&checkout.payment_gateway))?;
-            let (selected, months) = purchase(checkout.id).await?;
-            if selected != plan {
+            if selected != plan || saved != save_card {
                 laravel::validation::invalid!(amount_minor => "Finish the checkout already in progress for this journal.");
             }
             check_terms(&review, checkout.amount_minor, &checkout.currency, months)?;
@@ -91,6 +102,10 @@ pub(crate) async fn start(journal: i64, plan: i64, account: u64, review: Review)
         let offer = offers(journal).filter(col("id").eq(plan)).lock_for_update()
             .first::<Offer>().await?.or_abort(404)?;
         check_terms(&review, offer.cost_minor, &offer.currency, offer.duration_months)?;
+        let gateway = choose_gateway(review.gateway.as_deref(), None)?;
+        if save_card && (gateway != "stripe" || !super::renewals::enabled()) {
+            laravel::validation::invalid!(save_card => "Choose card payment with Stripe to turn on automatic renewal.");
+        }
 
         let today = laravel::now().date();
         let through = access_through(journal, account, today).await?;
@@ -103,10 +118,10 @@ pub(crate) async fn start(journal: i64, plan: i64, account: u64, review: Review)
         let checkout = reserve(NewCheckout {
             account, journal, manuscript: None, kind: KIND, title: &title,
             key: &checkout_key(journal, account), amount: offer.cost_minor, currency: &offer.currency,
-            gateway: choose_gateway(review.gateway.as_deref(), None)?,
+            gateway,
         }).await?;
         db::table("subscription_checkouts").insert(values! {
-            payment_id: checkout.id, subscription_type_id: offer.id, duration_months: offer.duration_months,
+            payment_id: checkout.id, subscription_type_id: offer.id, duration_months: offer.duration_months, save_card: save_card,
         }).await?;
         Ok(checkout)
     }).await?;
@@ -151,11 +166,11 @@ fn next_start(today: Date, through: Option<Date>) -> laravel::Result<Date> {
     }
 }
 
-fn checkout_key(journal: i64, account: u64) -> String {
+pub(super) fn checkout_key(journal: i64, account: u64) -> String {
     format!("subscription:{journal}:{account}")
 }
 
-fn open_checkout(journal: i64, account: u64) -> db::Builder {
+pub(super) fn open_checkout(journal: i64, account: u64) -> db::Builder {
     db::table("payments as p").filter(
         col("p.user_id").eq(account)
             & col("p.checkout_key").eq(checkout_key(journal, account))
@@ -172,7 +187,7 @@ async fn purchase(id: i64) -> laravel::Result<(i64, i64)> {
         .or_abort(409)
 }
 
-fn offers(journal: i64) -> db::Builder {
+pub(super) fn offers(journal: i64) -> db::Builder {
     db::table("subscription_types")
         .filter(col("journal_id").eq(journal) & col("subscription_type").eq("individual"))
         .filter(col("self_service").eq(true) & col("is_active").eq(true) & col("format_online").eq(true))

@@ -24,6 +24,263 @@ fn billing_app() -> Application {
         .create()
 }
 
+fn automatic_billing_app() -> Application {
+    app::testing::configure()
+        .with_envs([
+            ("APP_URL", "https://journals.example.test"),
+            ("STRIPE_SECRET", "sk_test_fixture"),
+            ("STRIPE_WEBHOOK_SECRET", SECRET),
+            ("STRIPE_SUBSCRIPTION_AUTO_RENEW", "true"),
+        ])
+        .create()
+}
+
+#[laravel::test(app = automatic_billing_app)]
+async fn opted_in_subscription_renews_once_after_stripe_confirms_payment(app: Application) -> laravel::Result<()> {
+    use app::subscriptions::charge_due;
+
+    app.travel_to("2026-12-13T14:00:00Z".parse::<Timestamp>()?);
+    let reader = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let journal = journal("automatic-billing").await?;
+    let plan = db::table("subscription_types")
+        .insert_get_id(
+            values! {
+                journal_id: journal, name: "Reader access", currency: "USD", cost_minor: 1250,
+                duration_months: 1_i64, subscription_type: "individual", self_service: true,
+            },
+            "id",
+        )
+        .await?;
+    let view = format!("/journals/{journal}/subscriptions");
+    let checkout = format!("{view}/{plan}/checkout");
+    let stop = format!("/my/subscriptions/{journal}/auto-renewal");
+    let purchase = [
+        ("amount_minor", "1250"),
+        ("currency", "USD"),
+        ("duration_months", "1"),
+        ("gateway", "stripe"),
+        ("save_card", "true"),
+    ];
+
+    let intents = "https://api.stripe.com/v1/payment_intents";
+    let stripe_intent = |id: &str, status: &str, received: i64| {
+        json!({
+            "id": id, "amount": 1250, "amount_received": received, "currency": "usd",
+            "customer": "cus_reader", "payment_method": "pm_reader", "status": status,
+            "setup_future_usage": "off_session",
+        })
+    };
+    let http = client::fake()
+        .with(API, |request: &client::Request| {
+            let fields: std::collections::HashMap<_, _> = url::form_urlencoded::parse(request.body()).collect();
+            assert_eq!(fields["customer_creation"], "always");
+            assert_eq!(fields["payment_intent_data[setup_future_usage]"], "off_session");
+            json!({
+                "id": "cs_test_enrollment", "mode": "payment", "client_reference_id": fields["client_reference_id"],
+                "amount_total": 1250, "currency": "usd", "status": "open", "payment_status": "unpaid", "url": CHECKOUT,
+            })
+        })
+        .with(
+            &format!("{intents}/pi_test_enrollment"),
+            stripe_intent("pi_test_enrollment", "succeeded", 1250),
+        )
+        .with(intents, stripe_intent("pi_test_renewal", "requires_confirmation", 0))
+        .with(
+            &format!("{intents}/pi_test_renewal/confirm"),
+            client::failed_connection(),
+        )
+        .with(
+            &format!("{intents}/pi_test_renewal"),
+            stripe_intent("pi_test_renewal", "succeeded", 1250),
+        )
+        .prevent_stray_requests();
+
+    app.get(&view)
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("automaticBilling", true);
+    app.post(&checkout)
+        .acting_as(&reader)
+        .header("X-Inertia", "true")
+        .form(purchase)
+        .await
+        .assert_status(409)
+        .assert_header("X-Inertia-Location", CHECKOUT);
+    app.get(&view)
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("pending.save_card", true);
+    let reference: String = db::table("payments").value("transaction_id").await?.unwrap();
+    let mut paid = event(&reference, "cs_test_enrollment", "complete", "paid", 1250);
+    paid["data"]["object"]["customer"] = json!("cus_reader");
+    let now = laravel::now().timestamp().as_second();
+    post_event(&app, &paid.to_string(), now).await.assert_no_content();
+    post_event(&app, &paid.to_string(), now).await.assert_no_content();
+    app.get("/my/subscriptions")
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("terms.0.renewal_journal_id", journal);
+    app.delete(&stop).await.assert_redirect_to("/login");
+    app.delete(&stop)
+        .acting_as(&stranger)
+        .await
+        .assert_redirect_to("/my/subscriptions");
+    app.assert_database_count("subscription_renewal_cards", 1).await;
+    db::table("subscriptions")
+        .insert(values! {
+            subscription_type_id: plan, user_id: stranger.id, status: "active", auto_renew: true,
+            date_start: "2026-12-13", date_end: "2027-01-12",
+        })
+        .await?;
+    charge_due().await?;
+    http.assert_sent_count(2);
+
+    app.travel_to("2027-01-12T00:00:00Z".parse::<Timestamp>()?);
+    let offer = db::table("subscription_types").filter(col("id").eq(plan));
+    offer.update(values! { cost_minor: 1300_i64 }).await?;
+    charge_due().await?;
+    http.assert_sent_count(2);
+    offer.update(values! { cost_minor: 1250_i64 }).await?;
+    charge_due().await?;
+    app.assert_database_count("subscriptions", 2).await;
+    app.assert_database_has(
+        "payments",
+        json!({ "stripe_intent_id": "pi_test_renewal", "status": "pending" }),
+    )
+    .await;
+    app.post(&checkout)
+        .acting_as(&reader)
+        .form(purchase)
+        .await
+        .assert_invalid(&["amount_minor"]);
+    let renewal = db::table("payments").filter(col("stripe_intent_id").eq("pi_test_renewal"));
+    let renewal_key: String = renewal.clone().value("transaction_id").await?.unwrap();
+    http.assert_sent(|request| {
+        request.url() == intents
+            && request.has_header("Idempotency-Key", &format!("{renewal_key}-create"))
+            && url::form_urlencoded::parse(request.body()).any(|(key, value)| key == "confirm" && value == "false")
+    });
+    http.assert_sent(|request| {
+        request.url().ends_with("/pi_test_renewal/confirm")
+            && request.has_header("Idempotency-Key", &format!("{renewal_key}-confirm"))
+            && url::form_urlencoded::parse(request.body()).any(|(key, value)| key == "off_session" && value == "true")
+    });
+
+    charge_due().await?;
+    charge_due().await?;
+    http.assert_sent_count(5);
+    let payment: i64 = renewal.value("id").await?.unwrap();
+    app.assert_database_has(
+        "subscriptions",
+        json!({
+            "payment_id": payment, "user_id": reader.id, "auto_renew": true,
+            "date_start": "2027-01-13", "date_end": "2027-02-12",
+        }),
+    )
+    .await;
+    app.assert_database_count("subscriptions", 3).await;
+    app.get("/payments")
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("entries.0.status", "completed")
+        .equals("entries.0.refund_history", true);
+    app.delete(&stop)
+        .acting_as(&reader)
+        .await
+        .assert_redirect_to("/my/subscriptions");
+    app.assert_database_has("subscriptions", json!({ "payment_id": payment, "auto_renew": false }))
+        .await;
+    app.travel_to("2027-02-12T00:00:00Z".parse::<Timestamp>()?);
+    charge_due().await?;
+    http.assert_sent_count(5);
+    Ok(())
+}
+
+#[laravel::test(app = automatic_billing_app)]
+async fn declined_automatic_renewal_releases_checkout_and_notifies_its_reader(app: Application) -> laravel::Result<()> {
+    app.travel_to("2027-01-12T14:00:00Z".parse::<Timestamp>()?);
+    let reader = User::factory().create().await?;
+    let journal = journal("declined-renewal").await?;
+    let plan = db::table("subscription_types")
+        .insert_get_id(
+            values! {
+                journal_id: journal, name: "Reader access", currency: "USD", cost_minor: 1250,
+                duration_months: 1_i64, subscription_type: "individual", self_service: true,
+            },
+            "id",
+        )
+        .await?;
+    let payment = db::table("payments")
+        .insert_get_id(
+            values! {
+                journal_id: journal, user_id: reader.id, payment_type: "subscription_fee", status: "completed",
+                stripe_session_id: "cs_test_initial", payment_gateway: "stripe", currency: "USD", amount_minor: 1250,
+            },
+            "id",
+        )
+        .await?;
+    db::table("subscription_checkouts")
+        .insert(values! {
+            payment_id: payment, subscription_type_id: plan, duration_months: 1_i64, save_card: true,
+        })
+        .await?;
+    let term = db::table("subscriptions")
+        .insert_get_id(
+            values! {
+                subscription_type_id: plan, user_id: reader.id, payment_id: payment, status: "active", auto_renew: true,
+                date_start: "2026-12-13", date_end: "2027-01-12",
+            },
+            "id",
+        )
+        .await?;
+    db::table("subscription_renewal_cards")
+        .insert(values! {
+            subscription_id: term, stripe_customer_id: "cus_reader", stripe_payment_method_id: "pm_reader",
+        })
+        .await?;
+    let created = json!({
+        "id": "pi_test_declined", "amount": 1250, "amount_received": 0, "currency": "usd", "customer": "cus_reader",
+        "payment_method": "pm_reader", "status": "requires_confirmation",
+    });
+    let mut declined = created.clone();
+    declined["status"] = json!("requires_payment_method");
+    declined["payment_method"] = json!(null);
+    let http = client::fake()
+        .with("https://api.stripe.com/v1/payment_intents", created)
+        .with(
+            "https://api.stripe.com/v1/payment_intents/pi_test_declined/confirm",
+            client::response()
+                .status(402)
+                .json(json!({"error": {"code": "card_declined", "payment_intent": declined}})),
+        )
+        .prevent_stray_requests();
+    app::subscriptions::charge_due().await?;
+    app::subscriptions::charge_due().await?;
+    http.assert_sent_count(2);
+    app.assert_database_has("subscriptions", json!({ "id": term, "auto_renew": false }))
+        .await;
+    app.assert_database_count("subscriptions", 1).await;
+    app.assert_database_has(
+        "payments",
+        json!({
+            "stripe_intent_id": "pi_test_declined", "status": "failed", "checkout_key": null,
+        }),
+    )
+    .await;
+    app.assert_database_has(
+        "notifications",
+        json!({ "type": "subscription_auto_renewal_failed", "notifiable_id": reader.id }),
+    )
+    .await;
+    app.assert_database_count("notifications", 1).await;
+    Ok(())
+}
+
 #[laravel::test(app = billing_app)]
 async fn an_author_pays_only_their_own_manuscript_and_retries_the_same_checkout(
     app: Application,

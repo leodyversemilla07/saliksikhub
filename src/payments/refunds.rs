@@ -98,7 +98,8 @@ struct PaypalRefundLink {
 pub(crate) fn managed() -> db::Builder {
     db::table("payments")
         .filter(
-            (col("payment_gateway").eq("stripe") & col("stripe_session_id").is_not_null())
+            (col("payment_gateway").eq("stripe")
+                & (col("stripe_session_id").is_not_null() | col("stripe_intent_id").is_not_null()))
                 | (col("payment_gateway").eq("paypal") & col("paypal_order_id").is_not_null()),
         )
         .filter(col("gateway_transaction_id").is_not_null() & col("status").is_in(["completed", "refunded"]))

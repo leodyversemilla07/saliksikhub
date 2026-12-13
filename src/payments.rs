@@ -7,6 +7,7 @@ use crate::config::services::{ManuscriptFees, Stripe};
 
 pub(crate) mod paypal;
 pub(crate) mod refunds;
+pub mod renewals;
 pub(crate) mod stripe;
 pub(crate) mod subscriptions;
 
@@ -91,6 +92,7 @@ pub(super) struct Checkout {
     description: String,
     expires_at: Timestamp,
     stripe_session_id: Option<String>,
+    stripe_intent_id: Option<String>,
     payment_gateway: String,
     paypal_order_id: Option<String>,
     paypal_capture_started_at: Option<Timestamp>,

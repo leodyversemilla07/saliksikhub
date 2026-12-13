@@ -20,6 +20,7 @@ type Pending = {
     currency: string;
     duration_months: number;
     gateway: string;
+    save_card: boolean;
 };
 
 function CheckoutForm({
@@ -31,6 +32,8 @@ function CheckoutForm({
     accessThrough,
     label,
     gateways,
+    automaticBilling = false,
+    savedConsent,
 }: {
     journal: number;
     plan: number;
@@ -40,6 +43,8 @@ function CheckoutForm({
     accessThrough: string | null;
     label: string;
     gateways: string[];
+    automaticBilling?: boolean;
+    savedConsent?: boolean;
 }) {
     return (
         <Form
@@ -54,12 +59,32 @@ function CheckoutForm({
                     <input type="hidden" name="duration_months" value={months} />
                     <input type="hidden" name="access_through" value={accessThrough ?? ''} />
                     <CheckoutGateway gateways={gateways} error={errors.gateway} />
+                    {savedConsent !== undefined ? (
+                        <>
+                            <input type="hidden" name="save_card" value={String(savedConsent)} />
+                            {savedConsent && <p className="text-sm">This checkout includes automatic renewal.</p>}
+                        </>
+                    ) : automaticBilling ? (
+                        <label className="my-3 flex items-start gap-2 text-sm">
+                            <input className="mt-1" type="checkbox" name="save_card" value="true" />
+                            <span>
+                                Automatically renew with Stripe for {currency} {(amount / 100).toFixed(2)} every{' '}
+                                {months === 1 ? 'month' : `${months} months`}. Your card is charged on the last day of
+                                each term. You can turn this off in My subscriptions.
+                            </span>
+                        </label>
+                    ) : null}
                     <Button type="submit" disabled={processing || gateways.length === 0}>
                         {label}
                     </Button>
                     {errors.amount_minor && (
                         <p className="mt-2 text-sm text-destructive" role="alert">
                             {errors.amount_minor}
+                        </p>
+                    )}
+                    {errors.save_card && (
+                        <p className="mt-2 text-sm text-destructive" role="alert">
+                            {errors.save_card}
                         </p>
                     )}
                 </>
@@ -89,6 +114,7 @@ export default function JournalSubscriptions({
     accessThrough,
     accountState,
     gateways,
+    automaticBilling,
 }: {
     journal: Journal;
     offers: Offer[];
@@ -96,6 +122,7 @@ export default function JournalSubscriptions({
     accessThrough: string | null;
     accountState: 'guest' | 'unverified' | 'verified';
     gateways: string[];
+    automaticBilling: boolean;
 }) {
     return (
         <JournalLayout journal={journal} title="Journal subscriptions">
@@ -136,6 +163,7 @@ export default function JournalSubscriptions({
                             accessThrough={accessThrough}
                             label="Resume checkout"
                             gateways={gateways.filter((gateway) => gateway === pending.gateway)}
+                            savedConsent={pending.save_card}
                         />
                     </CardContent>
                 </Card>
@@ -175,6 +203,7 @@ export default function JournalSubscriptions({
                                             months={offer.duration_months}
                                             accessThrough={accessThrough}
                                             gateways={gateways}
+                                            automaticBilling={automaticBilling}
                                             label={accessThrough ? 'Continue to renewal' : 'Continue to checkout'}
                                         />
                                     )}

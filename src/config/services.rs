@@ -50,6 +50,8 @@ pub struct Stripe {
     pub secret: Option<String>,
     #[env("STRIPE_WEBHOOK_SECRET")]
     pub webhook_secret: Option<String>,
+    #[env("STRIPE_SUBSCRIPTION_AUTO_RENEW", default = false)]
+    pub subscription_auto_renew: bool,
 }
 
 #[derive(Clone, Section)]

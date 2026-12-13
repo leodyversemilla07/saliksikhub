@@ -20,13 +20,13 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - Institution-scoped COUNTER 5.1 title and item reports through SUSHI
 - Journal subscription plans, individual access, and institutional IP access
 - Stripe Checkout for prepaid individual subscriptions and renewals
+- Optional automatic Stripe card renewals for paid individual subscriptions
 - Stripe Checkout for manuscript fees and imported billing history
 - Full and partial refunds for payments made through Rust Stripe Checkout
 - PayPal Checkout and refunds for manuscript fees and prepaid subscriptions
 - Scheduled renewal reminders for individual online subscriptions
 
-Automatic subscription billing and production data transfer remain part of the
-migration.
+Production data transfer remains part of the migration.
 
 ## Run locally
 
@@ -49,7 +49,7 @@ administrator and journal. With the database queue, run `cargo run -- queue:work
 in another terminal to process verification and reset emails.
 
 Run `cargo run -- schedule:work` in development to release scheduled versions
-and process renewal reminders.
+and process subscription renewals and reminders.
 In a self-hosted deployment, run `./saliksikhub schedule:run` every minute from
 the deployed app directory. Release dates use UTC. The next run processes
 overdue releases after downtime. [Laravel for Rust scheduler](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/scheduling.md)
@@ -216,9 +216,22 @@ Verified readers can buy a fixed term from the journal's **Subscriptions**
 page and see their access dates in **My subscriptions**. Payment confirmation
 creates one term for the journal and the signed-in buyer. A renewal starts
 the day after the reader's latest active or scheduled term ends. Each term
-uses the price and duration presented at checkout. Readers purchase each
-renewal themselves. Journal administrators manage institutional grants.
-Automatic charging remains pending.
+uses the price and duration presented at checkout. Journal administrators
+manage institutional grants.
+
+Set `STRIPE_SUBSCRIPTION_AUTO_RENEW=true` with the Stripe credentials to
+offer automatic renewal at checkout. Readers opt in when paying for a term
+by card and can turn it off under **My subscriptions**. Imported renewal
+preferences require fresh consent through Stripe Checkout. PayPal offers
+prepaid terms and manual renewals.
+
+The hourly `subscription-auto-renewals` task attempts a charge on the term's
+last UTC day if the journal and plan still qualify and the price, currency,
+and duration match the reader's consent. A later term or an open manual
+checkout takes precedence. Access extends after Stripe confirms payment.
+A declined charge stops automatic renewal for that term and sends the reader
+an in-app notice with a link to checkout. Payments already sent to Stripe can
+settle after a reader turns off automatic renewal. [Stripe off-session payments](https://docs.stripe.com/payments/save-during-payment)
 
 The `subscription-renewal-notices` task checks hourly for individual online
 subscriptions ending within 30 days. Verified readers receive one in-app

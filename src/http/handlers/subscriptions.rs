@@ -105,7 +105,7 @@ pub async fn index(
             "i.name as institution",
         ])
         .add_select([db::raw!(
-            "CASE WHEN p.status = 'refunded' AND (p.stripe_session_id IS NOT NULL OR p.paypal_order_id IS NOT NULL) THEN TRUE ELSE FALSE END"
+            "CASE WHEN p.status = 'refunded' AND (p.stripe_session_id IS NOT NULL OR p.stripe_intent_id IS NOT NULL OR p.paypal_order_id IS NOT NULL) THEN TRUE ELSE FALSE END"
         )
         .alias("payment_refunded")])
         .order_by(col("s.id").desc())

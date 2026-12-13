@@ -32,6 +32,10 @@ pub fn routes(route: &mut Router) {
             route.get("/payments/paypal/{id}/return", paypal_checkout::approve);
             route.get("/payments/paypal/{id}/cancel", paypal_checkout::cancel);
             route.get("/my/subscriptions", reader_subscriptions::index);
+            route.delete(
+                "/my/subscriptions/{journal}/auto-renewal",
+                reader_subscriptions::destroy,
+            );
             route.post(
                 "/journals/{journal}/subscriptions/{plan}/checkout",
                 subscription_checkout::store,

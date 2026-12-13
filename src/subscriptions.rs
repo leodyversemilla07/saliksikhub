@@ -7,6 +7,7 @@ use laravel::time::civil::Date;
 use crate::models::User;
 
 pub mod renewal;
+pub use crate::payments::renewals::charge_due;
 
 pub(crate) async fn can_read(journal: i64, request: &Request) -> laravel::Result<bool> {
     let today = laravel::now().date();
@@ -53,16 +54,18 @@ pub(crate) fn term_end(start: Date, months: i64) -> laravel::Result<Date> {
     Ok(start.checked_add(months.months())?.yesterday()?)
 }
 
-fn online_terms(journal: i64, reader: impl Into<db::Value<'static>>) -> db::Builder {
+pub(crate) fn online_terms(journal: i64, reader: impl Into<db::Value<'static>>) -> db::Builder {
     individual_online().filter(col("t.journal_id").eq(journal) & col("s.user_id").eq(reader.into()))
 }
 
-fn individual_online() -> db::Builder {
+pub(crate) fn individual_online() -> db::Builder {
     let paid = db::table("subscription_checkouts").filter(col("payment_id").eq(col("s.payment_id")));
     let refunded = db::table("payments")
         .filter(
             col("id").eq(col("s.payment_id"))
-                & (col("stripe_session_id").is_not_null() | col("paypal_order_id").is_not_null()),
+                & (col("stripe_session_id").is_not_null()
+                    | col("stripe_intent_id").is_not_null()
+                    | col("paypal_order_id").is_not_null()),
         )
         .filter(col("status").eq("refunded"));
     active_terms()

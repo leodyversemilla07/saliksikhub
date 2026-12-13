@@ -32,6 +32,7 @@ struct CheckoutSession {
     status: Option<String>,
     payment_status: String,
     payment_intent: Option<String>,
+    customer: Option<String>,
     url: Option<String>,
 }
 
@@ -49,23 +50,30 @@ pub(super) async fn start(config: &Stripe, checkout: &Checkout) -> laravel::Resu
         let amount = checkout.amount_minor.to_string();
         let currency = checkout.currency.to_ascii_lowercase();
         let expires = checkout.expires_at.as_second().to_string();
+        let mut fields = vec![
+            ("mode", "payment"),
+            ("success_url", &success),
+            ("cancel_url", &cancel),
+            ("expires_at", &expires),
+            ("client_reference_id", &checkout.transaction_id),
+            ("payment_method_types[0]", "card"),
+            ("line_items[0][quantity]", "1"),
+            ("line_items[0][price_data][unit_amount]", &amount),
+            ("line_items[0][price_data][currency]", &currency),
+            ("line_items[0][price_data][product_data][name]", &checkout.description),
+        ];
+        if super::renewals::save_card(checkout).await? {
+            fields.extend([
+                ("customer_creation", "always"),
+                ("payment_intent_data[setup_future_usage]", "off_session"),
+            ]);
+        }
         let response = client::post(SESSIONS)
             .token(secret)
             .header("Idempotency-Key", &checkout.transaction_id)
             .timeout(10.seconds())
             .configure_transport(|transport| transport.redirect(client::reqwest::redirect::Policy::none()))
-            .form([
-                ("mode", "payment"),
-                ("success_url", &success),
-                ("cancel_url", &cancel),
-                ("expires_at", &expires),
-                ("client_reference_id", &checkout.transaction_id),
-                ("payment_method_types[0]", "card"),
-                ("line_items[0][quantity]", "1"),
-                ("line_items[0][price_data][unit_amount]", &amount),
-                ("line_items[0][price_data][currency]", &currency),
-                ("line_items[0][price_data][product_data][name]", &checkout.description),
-            ])
+            .form(fields)
             .await
             .map_err(|_| laravel::abort(502))?;
         confirmed_response(response, checkout).await?
@@ -173,10 +181,22 @@ async fn record(session: &CheckoutSession) -> laravel::Result<()> {
     else {
         return Ok(());
     };
+    let entry = db::table("payments")
+        .filter(col("transaction_id").eq(reference) & col("payment_gateway").eq("stripe"))
+        .filter(col("checkout_key").is_not_null() | col("stripe_session_id").eq(&session.id));
+    let card = if session.status.as_deref() == Some("complete")
+        && session.payment_status == "paid"
+        && let Some(customer) = session.customer.as_deref()
+        && let Some(intent) = session.payment_intent.as_deref()
+        && let Some(checkout) = entry.clone().first::<Checkout>().await?
+        && checkout.status == "pending"
+        && session.matches(&checkout)
+    {
+        super::renewals::checkout_card(&checkout, intent, customer).await?
+    } else {
+        None
+    };
     db::transaction(async |_| {
-        let entry = db::table("payments")
-            .filter(col("transaction_id").eq(reference) & col("payment_gateway").eq("stripe"))
-            .filter(col("checkout_key").is_not_null() | col("stripe_session_id").eq(&session.id));
         let Some(checkout) = entry.clone().lock_for_update().first::<Checkout>().await? else {
             return Ok(());
         };
@@ -201,6 +221,9 @@ async fn record(session: &CheckoutSession) -> laravel::Result<()> {
                     .or_abort(502)?;
                 entry.clone().update(values! { stripe_session_id: &session.id }).await?;
                 super::complete(entry, &checkout, intent, "card").await?;
+                if let Some(card) = &card {
+                    super::renewals::attach(&checkout, card).await?;
+                }
             }
             Some("expired") if session.payment_status == "unpaid" => {
                 entry

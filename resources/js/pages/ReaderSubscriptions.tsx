@@ -1,11 +1,13 @@
-import { Link } from '@inertiajs/react';
+import { Form, Link } from '@inertiajs/react';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import JournalLayout, { PageNavigation } from '@/layouts/JournalLayout';
 
 type Term = {
     id: number;
     journal_id: number | null;
+    renewal_journal_id: number | null;
     journal_name: string | null;
     plan: string;
     date_start: string;
@@ -70,6 +72,18 @@ export default function ReaderSubscriptions({
                             <Badge className="w-fit capitalize" variant="secondary">
                                 {displayStatus(term, today)}
                             </Badge>
+                            {term.renewal_journal_id !== null && (
+                                <Form
+                                    method="delete"
+                                    action={`/my/subscriptions/${term.renewal_journal_id}/auto-renewal`}
+                                >
+                                    {({ processing }) => (
+                                        <Button type="submit" variant="outline" size="sm" disabled={processing}>
+                                            Turn off automatic renewal
+                                        </Button>
+                                    )}
+                                </Form>
+                            )}
                             {term.journal_id !== null && (
                                 <Link className="underline" href={`/journals/${term.journal_id}/subscriptions`}>
                                     View journal plans
