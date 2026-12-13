@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::{galleys, journals};
 use crate::http::middleware::record_usage::Usage;
+use crate::subscriptions;
 
 #[derive(db::FromRow, Serialize)]
 struct Issue {
@@ -45,6 +46,7 @@ struct ArticleVersion {
     version_major: i64,
     version_minor: i64,
     version_stage: String,
+    access_status: String,
     date_retracted: Option<Date>,
     retraction_reason: Option<String>,
 }
@@ -109,15 +111,20 @@ pub async fn issue(Params(slug): Params<String>, request: Request) -> laravel::R
 
 pub async fn article(Params(slug): Params<String>, request: Request) -> laravel::Result<Response> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    render_article(journal, slug, None).await
+    render_article(journal, slug, None, &request).await
 }
 
-pub async fn permanent_article(Params(id): Params<i64>) -> laravel::Result<Response> {
+pub async fn permanent_article(Params(id): Params<i64>, request: Request) -> laravel::Result<Response> {
     let (journal, slug) = publication_location(id).await?;
-    render_article(journal, slug, Some(id)).await
+    render_article(journal, slug, Some(id), &request).await
 }
 
-async fn render_article(journal: journals::Journal, slug: String, permanent: Option<i64>) -> laravel::Result<Response> {
+async fn render_article(
+    journal: journals::Journal,
+    slug: String,
+    permanent: Option<i64>,
+    request: &Request,
+) -> laravel::Result<Response> {
     let mut article: Article = discovery_articles(journal.id)
         .filter(col("slug").eq(&slug))
         .first()
@@ -130,6 +137,7 @@ async fn render_article(journal: journals::Journal, slug: String, permanent: Opt
                 "version_major",
                 "version_minor",
                 "version_stage",
+                "access_status",
                 "date_retracted",
                 "retraction_reason",
             ])
@@ -145,8 +153,15 @@ async fn render_article(journal: journals::Journal, slug: String, permanent: Opt
             date: version.date_retracted,
             reason: version.retraction_reason.clone(),
         });
+    let subscriber_article = retraction.is_none()
+        && version
+            .as_ref()
+            .is_some_and(|version| version.access_status == "subscription");
+    let subscriber = subscriber_article && subscriptions::can_read(journal.id, request).await?;
+    let requires_subscription = subscriber_article && !subscriber;
+    let show_sign_in = requires_subscription && request.user::<crate::models::User>().await?.is_none();
     let galleys = match (article.current_publication_id, retraction.is_none()) {
-        (Some(version), true) => galleys::reader_galleys(journal.id, &slug, version).await?,
+        (Some(version), true) => galleys::reader_galleys(journal.id, &slug, version, subscriber).await?,
         _ => Vec::new(),
     };
     if retraction.is_some() {
@@ -156,24 +171,38 @@ async fn render_article(journal: journals::Journal, slug: String, permanent: Opt
     } else if !galleys.is_empty() {
         article.has_pdf = true;
     } else if article.has_pdf {
-        article.has_pdf = readable_articles(journal.id)
+        article.has_pdf = readable_articles(journal.id, subscriber)
             .filter(col("id").eq(article.id))
             .exists()
             .await?;
     }
     let pdf_base = permanent.map(|id| format!("/publications/{id}"));
-    set_article_head(&journal, &article, slug, permanent, retraction.is_some())?;
+    set_article_head(
+        &journal,
+        &article,
+        slug,
+        permanent,
+        retraction.is_some(),
+        !subscriber_article,
+    )?;
     let usage = retraction.is_none().then_some(Usage::Article(article.id));
     let page = inertia::render(
         "Article",
         props! { journal => journal, article => article, galleys => galleys,
         version => version.map(|version| format!("{}.{}", version.version_major, version.version_minor)),
-        retraction => retraction, pdfBase => pdf_base },
+        retraction => retraction, pdfBase => pdf_base,
+        requiresSubscription => requires_subscription, showSubscriptionSignIn => show_sign_in },
     );
-    Ok(match usage {
+    let mut response = match usage {
         Some(usage) => usage.response(page),
         None => page.into_response(),
-    })
+    };
+    if subscriber_article {
+        response
+            .headers_mut()
+            .insert("cache-control", "private, no-store".parse().expect("valid header"));
+    }
+    Ok(response)
 }
 
 fn set_article_head(
@@ -182,6 +211,7 @@ fn set_article_head(
     slug: String,
     permanent: Option<i64>,
     retracted: bool,
+    index_pdf: bool,
 ) -> laravel::Result<()> {
     let url = match permanent {
         Some(id) => super::metadata::resource_url(id),
@@ -243,7 +273,7 @@ fn set_article_head(
     if let Some(issn) = journal.issn.as_deref().or(journal.eissn.as_deref()) {
         head = head.meta("citation_issn", issn);
     }
-    if article.has_pdf {
+    if article.has_pdf && index_pdf {
         let pdf_url = match permanent {
             Some(id) => format!("{}/pdf", super::metadata::resource_url(id)),
             None => laravel::url::route(pdf, slug)?,
@@ -256,17 +286,18 @@ fn set_article_head(
 
 pub async fn pdf(Params(slug): Params<String>, request: Request) -> laravel::Result<Response> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    article_pdf(journal.id, slug).await
+    article_pdf(journal.id, slug, &request).await
 }
 
-pub async fn permanent_pdf(Params(id): Params<i64>) -> laravel::Result<Response> {
+pub async fn permanent_pdf(Params(id): Params<i64>, request: Request) -> laravel::Result<Response> {
     let (journal, slug) = publication_location(id).await?;
-    article_pdf(journal.id, slug).await
+    article_pdf(journal.id, slug, &request).await
 }
 
-async fn article_pdf(journal: i64, slug: String) -> laravel::Result<Response> {
+async fn article_pdf(journal: i64, slug: String, request: &Request) -> laravel::Result<Response> {
+    let subscriber = subscriptions::can_read(journal, request).await?;
     let (manuscript, proof, galley_path, galley): (i64, Option<String>, Option<String>, Option<i64>) =
-        readable_articles(journal)
+        readable_articles(journal, subscriber)
             .filter(col("slug").eq(slug))
             .select((
                 "id",
@@ -292,16 +323,17 @@ async fn article_pdf(journal: i64, slug: String) -> laravel::Result<Response> {
 
 pub async fn galley(Params((slug, galley)): Params<(String, i64)>, request: Request) -> laravel::Result<Response> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    article_galley(journal.id, &slug, galley).await
+    article_galley(journal.id, &slug, galley, &request).await
 }
 
-pub async fn permanent_galley(Params((id, galley)): Params<(i64, i64)>) -> laravel::Result<Response> {
+pub async fn permanent_galley(Params((id, galley)): Params<(i64, i64)>, request: Request) -> laravel::Result<Response> {
     let (journal, slug) = publication_location(id).await?;
-    article_galley(journal.id, &slug, galley).await
+    article_galley(journal.id, &slug, galley, &request).await
 }
 
-async fn article_galley(journal: i64, slug: &str, galley: i64) -> laravel::Result<Response> {
-    galleys::public_response(galleys::public_pdfs(journal, slug), galley, false).await
+async fn article_galley(journal: i64, slug: &str, galley: i64, request: &Request) -> laravel::Result<Response> {
+    let subscriber = subscriptions::can_read(journal, request).await?;
+    galleys::public_response(galleys::public_pdfs(journal, slug, subscriber), galley, false).await
 }
 
 async fn publication_location(id: i64) -> laravel::Result<(journals::Journal, String)> {
@@ -432,12 +464,14 @@ fn retracted_publications() -> db::Builder {
         .select(["id"])
 }
 
-pub(super) fn readable_articles(journal: i64) -> db::Builder {
-    let open = active_publications().filter(
-        col("access_status").eq("open")
-            | (col("access_status").eq("embargo") & col("embargo_date").le(laravel::now().date())),
-    );
-    articles(journal).filter(col("current_publication_id").is_null() | col("current_publication_id").is_in(open))
+pub(super) fn readable_articles(journal: i64, subscriber: bool) -> db::Builder {
+    let mut access = col("access_status").eq("open")
+        | (col("access_status").eq("embargo") & col("embargo_date").le(laravel::now().date()));
+    if subscriber {
+        access |= col("access_status").eq("subscription");
+    }
+    let readable = active_publications().filter(access);
+    articles(journal).filter(col("current_publication_id").is_null() | col("current_publication_id").is_in(readable))
 }
 
 fn page_number(page: Option<u64>) -> u64 {

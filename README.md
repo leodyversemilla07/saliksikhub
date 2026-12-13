@@ -18,8 +18,9 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
   JATS and PubMed XML exports
 - Journal and article usage reports with CSV exports
 - Institution-scoped COUNTER 5.1 title and item reports through SUSHI
+- Journal subscription plans, individual access, and institutional IP access
 
-Additional galley formats, payments, subscriptions, and the production data
+Additional galley formats, checkout and payment history, and the production data
 transfer remain part of the migration.
 
 ## Run locally
@@ -151,6 +152,29 @@ bundled COUNTER crawler list. The scheduler removes fingerprints from previous
 UTC days. This reporting profile has not undergone a COUNTER audit. Platform,
 access-denied, and institution-subscriber reports are outside the profile.
 [COUNTER 5.1 SUSHI guide](https://cop5.projectcounter.org/en/5.1/08-sushi/index.html) · [COUNTER crawler list](https://github.com/Project-Counter/counter-bots)
+
+## Subscriptions
+
+Open **Subscriptions** on a journal's administration card to set up plans and
+grant access manually. Individual grants require a verified account.
+Institutional grants match the client's IPv4 or IPv6 address against the
+addresses, CIDR blocks, or ranges entered on the grant. Set the outgoing
+addresses used by the subscriber's network. Behind a reverse proxy, configure
+Laravel's trusted proxies so it resolves the reader's address.
+[Laravel for Rust trusted proxies](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/middleware.md#trusting-proxies)
+
+Both ends of a subscription's date range are inclusive in UTC. To extend a
+subscription, update its end date and set its status to active. To end access
+immediately, suspend or cancel it. Closing a plan prevents new grants. Its
+existing online grants continue through their end dates. On **Publication
+versions**, set a draft's **Full-text access** to **Subscription** before
+release. Article metadata and abstracts remain public.
+
+The legacy importer preserves plan and subscription IDs, dates, statuses, and
+IP ranges. Platform administrators can assign plans that lack a journal under
+**Unassigned legacy plans**. Assigning a plan makes its active grants apply to
+the chosen journal. Checkout, refunds, payment history, renewal reminders, and
+automatic billing are pending.
 
 ## Transfer legacy data
 

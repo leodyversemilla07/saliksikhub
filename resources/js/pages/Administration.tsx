@@ -57,6 +57,12 @@ export default function Administration({
                             >
                                 Theme
                             </Link>
+                            <Link
+                                className={buttonVariants({ variant: 'outline' })}
+                                href={`/admin/journals/${item.id}/subscriptions`}
+                            >
+                                Subscriptions
+                            </Link>
                             {journal?.id === item.id ? (
                                 <>
                                     <Link

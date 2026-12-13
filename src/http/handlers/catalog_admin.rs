@@ -171,6 +171,13 @@ pub async fn destroy_institution(user: Authenticated<User>, Params(id): Params<i
         {
             return Err(laravel::abort(409));
         }
+        if db::table("subscriptions")
+            .filter(col("institution_id").eq(id))
+            .exists()
+            .await?
+        {
+            return Err(laravel::abort(409));
+        }
         target.delete().await?;
         Ok(logo)
     })
@@ -306,7 +313,7 @@ pub async fn destroy_journal(user: Authenticated<User>, Params(id): Params<i64>)
             .first()
             .await?
             .or_abort(404)?;
-        for table in ["manuscripts", "issues"] {
+        for table in ["manuscripts", "issues", "subscription_types"] {
             if db::table(table).filter(col("journal_id").eq(id)).exists().await? {
                 return Err(laravel::abort(409));
             }

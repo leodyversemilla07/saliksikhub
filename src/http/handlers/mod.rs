@@ -27,6 +27,8 @@ pub mod reviews;
 pub mod search_index;
 pub mod session;
 pub mod submissions;
+pub mod subscription_plans;
+pub mod subscriptions;
 pub mod sushi;
 pub mod themes;
 pub mod two_factor;

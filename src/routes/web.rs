@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, cms_admin, decisions, editorial,
     galleys, install, issues, journals, member_admin, menus, notifications, production, publication_versions,
-    publications, reviews, search_index, session, submissions, themes, usage,
+    publications, reviews, search_index, session, submissions, subscription_plans, subscriptions, themes, usage,
 };
 use crate::http::middleware::record_usage::track;
 
@@ -46,6 +46,24 @@ pub fn routes(route: &mut Router) {
             route.post("/admin/journals/{id}/logo", branding::upload_journal);
             route.post("/admin/journals/{id}/cover", branding::upload_cover);
             route.post("/admin/journals/{id}/select", administration::select);
+            route.get("/admin/journals/{journal}/subscriptions", subscriptions::index);
+            route.post("/admin/journals/{journal}/subscriptions", subscriptions::store);
+            route.put(
+                "/admin/journals/{journal}/subscriptions/{subscription}",
+                subscriptions::update,
+            );
+            route.post(
+                "/admin/journals/{journal}/subscription-plans",
+                subscription_plans::store,
+            );
+            route.put(
+                "/admin/journals/{journal}/subscription-plans/{plan}",
+                subscription_plans::update,
+            );
+            route.patch(
+                "/admin/journals/{journal}/legacy-subscription-plans/{plan}",
+                subscription_plans::legacy::update,
+            );
             route.get("/admin/journals/{journal}/cms/pages", cms_admin::index);
             route.get("/admin/journals/{journal}/cms/pages/create", cms_admin::create);
             route.post("/admin/journals/{journal}/cms/pages", cms_admin::store);
@@ -117,6 +135,10 @@ pub fn routes(route: &mut Router) {
             route.put(
                 "/editor/manuscripts/{id}/versions/{version}",
                 publication_versions::update,
+            );
+            route.put(
+                "/editor/manuscripts/{id}/versions/{version}/access",
+                publication_versions::access::update,
             );
             route.post(
                 "/editor/manuscripts/{id}/versions/{version}/publish",

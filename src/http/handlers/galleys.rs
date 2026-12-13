@@ -143,16 +143,21 @@ pub(super) async fn editor_pdfs(versions: Vec<i64>) -> laravel::Result<Vec<Edito
         .await
 }
 
-pub(super) async fn reader_galleys(journal: i64, slug: &str, version: i64) -> laravel::Result<Vec<ReaderGalley>> {
-    public_pdfs(journal, slug)
+pub(super) async fn reader_galleys(
+    journal: i64,
+    slug: &str,
+    version: i64,
+    subscriber: bool,
+) -> laravel::Result<Vec<ReaderGalley>> {
+    public_pdfs(journal, slug, subscriber)
         .filter(col("publication_id").eq(version))
         .select(["id", "label", "locale"])
         .get()
         .await
 }
 
-pub(super) fn public_pdfs(journal: i64, slug: &str) -> db::Builder {
-    let active = publications::readable_articles(journal)
+pub(super) fn public_pdfs(journal: i64, slug: &str, subscriber: bool) -> db::Builder {
+    let active = publications::readable_articles(journal, subscriber)
         .filter(col("slug").eq(slug))
         .select(["current_publication_id"]);
     ordered(approved_pdfs().filter(col("publication_id").is_in(active)))
@@ -168,7 +173,8 @@ pub async fn download(Params(id): Params<i64>, request: Request) -> laravel::Res
 
 async fn linked_pdf(id: i64, request: &Request, download: bool) -> laravel::Result<Response> {
     let journal = journals::current(request).await?.or_abort(404)?;
-    let active = publications::readable_articles(journal.id).select(["current_publication_id"]);
+    let subscriber = crate::subscriptions::can_read(journal.id, request).await?;
+    let active = publications::readable_articles(journal.id, subscriber).select(["current_publication_id"]);
     public_response(
         approved_pdfs().filter(col("publication_id").is_in(active)),
         id,

@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 import filecmp
 import json
 import os
@@ -22,6 +23,7 @@ TABLES = (
     "journal_pages", "journal_page_sections", "journal_menus", "announcements",
     "issues", "manuscripts", "publications", "galleys", "dois", "reviews", "editorial_decisions", "manuscript_revisions",
     "notifications", "expertises", "expertise_user",
+    "subscription_types", "subscriptions",
 )
 RUNTIME_TABLES = {
     "migrations", "sessions", "cache", "cache_locks", "jobs", "job_batches",
@@ -144,6 +146,21 @@ def adapt_row(table, row, destination_columns, legacy_zone, uploads):
             if not key.startswith("galleys/"):
                 raise ImportFailure("a galley path is outside the galleys directory")
             uploads.copy(key)
+    elif table == "subscription_types":
+        try:
+            cents = Decimal(str(row["cost"])) * 100
+            if not cents.is_finite() or not 0 <= cents <= 9_999_999_999 or cents != cents.to_integral_value():
+                raise ValueError
+            result["cost_minor"] = int(cents)
+        except (InvalidOperation, ValueError) as error:
+            raise ImportFailure("subscription price must be a nonnegative amount with up to two decimal places") from error
+    elif table == "subscriptions":
+        start = datetime.fromisoformat(row["date_start"]).date()
+        end = datetime.fromisoformat(row["date_end"]).date()
+        if end < start:
+            raise ImportFailure("subscription ends before its start date")
+        result["date_start"] = start.isoformat()
+        result["date_end"] = end.isoformat()
 
     for column, value in result.items():
         if value is not None and destination_columns[column].lower() == "datetime":
@@ -398,6 +415,8 @@ def import_rows(source, destination, legacy_zone, uploads, converter):
         legacy_only = set(columns(source, table)) - target_columns.keys()
         if table == "users":
             legacy_only -= FORTIFY_COLUMNS
+        if table == "subscription_types":
+            legacy_only.discard("cost")
         for column in sorted(legacy_only):
             if source.execute(
                 f"SELECT 1 FROM {identifier(table)} WHERE {identifier(column)} IS NOT NULL LIMIT 1"

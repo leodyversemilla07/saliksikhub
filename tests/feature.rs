@@ -2267,3 +2267,304 @@ async fn profile_images_remain_private_to_the_signed_in_account(app: Application
     app.get(format!("/storage/{path}")).await.assert_status(404);
     Ok(())
 }
+
+#[laravel::test]
+async fn subscriptions_grant_pdf_access_only_in_their_journal(app: Application) -> laravel::Result<()> {
+    use laravel::{db::col, storage, time::Timestamp};
+
+    app.travel_to("2026-12-13T12:00:00Z".parse::<Timestamp>()?);
+    let _disk = storage::fake("local")?;
+    let primary = journal("primary").await?;
+    let other = journal("secondary").await?;
+    let editor = cms_editor(primary).await?;
+    let subscriber = User::factory().create().await?;
+    let unverified = User::factory().unverified().create().await?;
+    let site = format!("/admin/journals/{primary}");
+    let admin = format!("{site}/subscriptions");
+    let plans = format!("{site}/subscription-plans");
+    let institution: i64 = db::table("journals")
+        .filter(col("id").eq(other))
+        .value("institution_id")
+        .await?
+        .unwrap();
+
+    app.get(&admin).await.assert_redirect_to("/login");
+    app.get(&admin).acting_as(&subscriber).await.assert_status(404);
+    app.get(format!("/admin/journals/{other}/subscriptions"))
+        .acting_as(&editor)
+        .await
+        .assert_status(404);
+
+    for (kind, name) in [("individual", "Reader plan"), ("institutional", "Library plan")] {
+        app.post(&plans)
+            .acting_as(&editor)
+            .form([
+                ("name", name),
+                ("subscription_type", kind),
+                ("price", "99.95"),
+                ("currency", "php"),
+                ("duration_months", "12"),
+                ("is_active", "1"),
+                ("format_online", "1"),
+            ])
+            .await
+            .assert_redirect_to(&admin);
+    }
+    let individual: i64 = db::table("subscription_types")
+        .filter(col("name").eq("Reader plan"))
+        .value("id")
+        .await?
+        .unwrap();
+    let library: i64 = db::table("subscription_types")
+        .filter(col("name").eq("Library plan"))
+        .value("id")
+        .await?
+        .unwrap();
+    app.assert_database_has(
+        "subscription_types",
+        json!({ "id": individual, "currency": "PHP", "cost_minor": 9995 }),
+    )
+    .await;
+    app.get(&admin)
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("AdminSubscriptions")
+        .equals("plans.0.id", individual);
+    app.post(&admin)
+        .acting_as(&editor)
+        .json(json!({
+            "plan_id": library, "institution_id": institution, "date_start": "2026-12-13", "networks": "203.0.113.0/72"
+        }))
+        .await
+        .assert_invalid(&["networks"]);
+    app.post(&admin)
+        .acting_as(&editor)
+        .json(json!({
+            "plan_id": individual, "email": &subscriber.email, "date_start": "2026-12-13", "date_end": "2026-12-12"
+        }))
+        .await
+        .assert_invalid(&["date_end"]);
+    for reader in [&subscriber, &unverified] {
+        app.post(&admin)
+            .acting_as(&editor)
+            .form([
+                ("plan_id", individual.to_string()),
+                ("email", reader.email.clone()),
+                ("date_start", "2026-12-13".to_owned()),
+            ])
+            .await
+            .assert_redirect_to(&admin);
+    }
+    app.assert_database_has(
+        "subscriptions",
+        json!({
+            "subscription_type_id": individual, "user_id": subscriber.id, "date_end": "2027-12-12",
+        }),
+    )
+    .await;
+    app.post(&admin)
+        .acting_as(&editor)
+        .form([
+            ("plan_id", library.to_string()),
+            ("institution_id", institution.to_string()),
+            ("date_start", "2026-12-13".to_owned()),
+            ("date_end", "2026-12-13".to_owned()),
+            (
+                "networks",
+                "203.0.113.0/24\n2001:db8:1::/48\n198.51.100.7-198.51.100.9".to_owned(),
+            ),
+        ])
+        .await
+        .assert_redirect_to(&admin);
+
+    let (article, _) = subscriber_article(primary, "subscriber-paper", &editor).await?;
+    let (foreign_article, _) = subscriber_article(other, "another-paper", &editor).await?;
+    let versions = format!("/editor/manuscripts/{article}/versions");
+    app.post(&versions)
+        .acting_as(&editor)
+        .form([
+            ("title", "Subscriber article"),
+            ("summary", "Public abstract"),
+            ("keywords", "research"),
+        ])
+        .await
+        .assert_redirect_to(&versions);
+    let draft: i64 = db::table("publications")
+        .filter(col("manuscript_id").eq(article) & col("status").eq("draft"))
+        .value("id")
+        .await?
+        .unwrap();
+    let access = format!("{versions}/{draft}/access");
+    app.put(&access)
+        .acting_as(&editor)
+        .json(json!({ "access_status": "embargo" }))
+        .await
+        .assert_invalid(&["embargo_date"]);
+    app.put(&access)
+        .acting_as(&editor)
+        .form([("access_status", "subscription"), ("embargo_date", "")])
+        .await
+        .assert_redirect_to(&versions);
+    app.post(format!("{versions}/{draft}/publish"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.put(&access)
+        .acting_as(&editor)
+        .form([("access_status", "open")])
+        .await
+        .assert_status(404);
+    let galley: i64 = db::table("galleys")
+        .filter(col("publication_id").eq(draft))
+        .value("id")
+        .await?
+        .unwrap();
+    let site_session = json!({ "selected_journal_id": primary });
+    app.get(format!("/publications/{article}"))
+        .await
+        .assert_header("cache-control", "private, no-store")
+        .assert_inertia()
+        .equals("article.abstract", "Public abstract")
+        .equals("requiresSubscription", true)
+        .equals("article.has_pdf", false);
+    app.get(format!("/publications/{article}"))
+        .acting_as(&subscriber)
+        .await
+        .assert_header("cache-control", "private, no-store")
+        .assert_inertia()
+        .equals("requiresSubscription", false)
+        .equals("galleys.0.id", galley);
+    for url in [
+        format!("/publications/{article}/pdf"),
+        format!("/publications/{article}/galleys/{galley}"),
+        "/manuscripts/subscriber-paper/pdf".to_owned(),
+        format!("/manuscripts/subscriber-paper/galleys/{galley}"),
+        format!("/galleys/{galley}/view"),
+        format!("/galleys/{galley}/download"),
+    ] {
+        app.get(&url)
+            .with_session(site_session.clone())
+            .await
+            .assert_status(404);
+        app.get(&url)
+            .with_session(site_session.clone())
+            .acting_as(&subscriber)
+            .await
+            .assert_ok()
+            .assert_header("cache-control", "private, no-store");
+    }
+    let pdf = format!("/publications/{article}/pdf");
+    app.get(&pdf).acting_as(&unverified).await.assert_status(404);
+    app.get(&pdf)
+        .with_ip([198, 51, 100, 4])
+        .header("X-Forwarded-For", "203.0.113.8")
+        .await
+        .assert_status(404);
+    for ip in ["203.0.113.8", "2001:db8:1::f", "198.51.100.8"] {
+        app.get(&pdf).with_ip(ip.parse::<std::net::IpAddr>()?).await.assert_ok();
+    }
+    app.get(format!("/publications/{foreign_article}/pdf"))
+        .acting_as(&subscriber)
+        .with_ip([203, 0, 113, 8])
+        .await
+        .assert_status(404);
+    let grant: i64 = db::table("subscriptions")
+        .filter(col("user_id").eq(subscriber.id))
+        .value("id")
+        .await?
+        .unwrap();
+    let update = json!({ "status": "suspended", "date_end": "2027-12-12" });
+    app.put(format!("/admin/journals/{other}/subscriptions/{grant}"))
+        .acting_as(&editor)
+        .json(update.clone())
+        .await
+        .assert_status(404);
+    app.put(format!("{admin}/{grant}"))
+        .acting_as(&editor)
+        .json(update)
+        .await
+        .assert_redirect_to(&admin);
+    app.get(&pdf).acting_as(&subscriber).await.assert_status(404);
+    app.travel_to("2026-12-14T00:00:00Z".parse::<Timestamp>()?);
+    app.get(&pdf).with_ip([203, 0, 113, 8]).await.assert_status(404);
+
+    let legacy = db::table("subscription_types").insert_get_id(values! {
+        name: "Legacy plan", cost_minor: 0, currency: "PHP", duration_months: 12, subscription_type: "individual",
+    }, "id").await?;
+    db::table("subscriptions")
+        .insert(values! {
+            subscription_type_id: legacy, user_id: subscriber.id, date_start: "2026-12-13",
+            date_end: "2027-12-12", status: "active",
+        })
+        .await?;
+    app.get(&pdf).acting_as(&subscriber).await.assert_status(404);
+    let claim = format!("{site}/legacy-subscription-plans/{legacy}");
+    app.patch(&claim).acting_as(&editor).await.assert_status(403);
+    let administrator = User::factory()
+        .state(|user, _| user.role("super_admin"))
+        .create()
+        .await?;
+    app.get(&admin)
+        .acting_as(&administrator)
+        .await
+        .assert_inertia()
+        .equals("unscoped.0.id", legacy);
+    app.patch(&claim)
+        .acting_as(&administrator)
+        .await
+        .assert_redirect_to(&admin);
+    app.get(&pdf).acting_as(&subscriber).await.assert_ok();
+    app.patch(format!("/admin/journals/{other}/legacy-subscription-plans/{legacy}"))
+        .acting_as(&administrator)
+        .await
+        .assert_status(404);
+
+    db::table("publications")
+        .filter(col("manuscript_id").eq(article))
+        .update(values! { access_status: "restricted" })
+        .await?;
+    app.get(&pdf).acting_as(&subscriber).await.assert_status(404);
+    Ok(())
+}
+
+async fn subscriber_article(journal: i64, slug: &str, author: &User) -> laravel::Result<(i64, i64)> {
+    use laravel::{db::col, storage};
+
+    let path = format!("galleys/{slug}.pdf");
+    storage::disk("local")?
+        .put(&path, "%PDF-1.4\nSubscriber PDF\n%%EOF")
+        .await?;
+    let article = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                journal_id: journal, user_id: author.id, title: "Subscriber article", slug: slug,
+                abstract: "Public abstract", authors: "A. Santos", keywords: "research", status: "published",
+            },
+            "id",
+        )
+        .await?;
+    let publication = db::table("publications")
+        .insert_get_id(
+            values! {
+                manuscript_id: article, status: "published", version_stage: "published", access_status: "subscription",
+            },
+            "id",
+        )
+        .await?;
+    db::table("manuscripts")
+        .filter(col("id").eq(article))
+        .update(values! { current_publication_id: publication })
+        .await?;
+    let galley = db::table("galleys")
+        .insert_get_id(
+            values! {
+                publication_id: publication, label: "Subscriber PDF", file_path: &path,
+                mime_type: "application/pdf", is_approved: true,
+            },
+            "id",
+        )
+        .await?;
+    Ok((article, galley))
+}

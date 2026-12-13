@@ -124,6 +124,42 @@ class LegacyImportTest(unittest.TestCase):
             (FORTIFY_SECRET, FORTIFY_RECOVERY, "2023-12-01 12:00:00"),
         )
 
+    def test_subscription_terms_and_ip_ranges_keep_their_legacy_scope(self):
+        with closing(sqlite3.connect(self.source)) as source, source:
+            source.executescript("""
+                CREATE TABLE subscription_types (
+                    id INTEGER PRIMARY KEY, journal_id INTEGER, name TEXT, cost DECIMAL(10,2),
+                    currency TEXT, duration_months INTEGER, subscription_type TEXT
+                );
+                INSERT INTO subscription_types VALUES
+                    (61, 15, 'Reader', 12.05, 'USD', 12, 'individual'),
+                    (62, NULL, 'Library', 300, 'PHP', 6, 'institutional');
+                CREATE TABLE subscriptions (
+                    id INTEGER PRIMARY KEY, subscription_type_id INTEGER, user_id INTEGER, institution_id INTEGER,
+                    date_start TEXT, date_end TEXT, status TEXT, ip_ranges TEXT, payment_id INTEGER
+                );
+                INSERT INTO subscriptions VALUES
+                    (71, 61, 42, NULL, '2026-12-13 00:00:00', '2027-12-12', 'active', NULL, 55),
+                    (72, 62, NULL, 9, '2026-12-13', '2027-06-12', 'suspended', '["203.0.113.0/24"]', NULL);
+            """)
+
+        transfer = self.run_import("--output", str(self.output))
+        self.assertEqual(0, transfer.returncode, transfer.stderr)
+        with closing(sqlite3.connect(self.output / "storage/app/database.sqlite")) as destination:
+            self.assertEqual([(61, 15, 1205), (62, None, 30000)], destination.execute(
+                "SELECT id, journal_id, cost_minor FROM subscription_types ORDER BY id"
+            ).fetchall())
+            self.assertEqual([
+                (71, 61, 42, None, "2026-12-13", "2027-12-12", "active", None),
+                (72, 62, None, 9, "2026-12-13", "2027-06-12", "suspended", '["203.0.113.0/24"]'),
+            ], destination.execute(
+                "SELECT id, subscription_type_id, user_id, institution_id, date_start, date_end, status, ip_ranges "
+                "FROM subscriptions ORDER BY id"
+            ).fetchall())
+        report = json.loads((self.output / "report.json").read_text())
+        self.assertEqual(["payment_id"], report["unported_populated_columns"]["subscriptions"])
+        self.assertNotIn("subscription_types", report["unported_populated_columns"])
+
     def test_bundle_keeps_relations_credentials_and_file_visibility(self):
         source_before = self.source.read_bytes()
         template_before = self.template.read_bytes()

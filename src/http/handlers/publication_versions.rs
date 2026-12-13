@@ -8,6 +8,7 @@ use serde::Serialize;
 use super::{editorial, galleys};
 use crate::models::User;
 
+pub mod access;
 pub mod lifecycle;
 
 #[derive(db::FromRow, Serialize)]
@@ -17,6 +18,8 @@ struct Version {
     version_minor: i64,
     status: String,
     version_stage: String,
+    access_status: String,
+    embargo_date: Option<Date>,
     title: Option<String>,
     summary: Option<String>,
     keywords: Option<String>,
@@ -81,6 +84,8 @@ pub async fn index(
             "version_minor",
             "status",
             "version_stage",
+            "access_status",
+            "embargo_date",
             "title",
             "keywords",
             "date_published",

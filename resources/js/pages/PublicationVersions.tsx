@@ -17,6 +17,8 @@ type Version = Metadata & {
     version_minor: number;
     version_stage: string;
     status: string;
+    access_status: string;
+    embargo_date: string | null;
     date_published: string | null;
     date_retracted: string | null;
     retraction_reason: string | null;
@@ -118,6 +120,13 @@ export default function PublicationVersions({
                                             : version.date_published}
                                     </p>
                                 )}
+                                {!draft && (
+                                    <p className="text-sm capitalize text-muted-foreground">
+                                        {version.access_status === 'embargo' && version.embargo_date
+                                            ? `Embargo until ${version.embargo_date} (UTC)`
+                                            : version.access_status}
+                                    </p>
+                                )}
                             </CardHeader>
                             <CardContent className="grid gap-4">
                                 {draft && !firstRelease ? (
@@ -133,6 +142,7 @@ export default function PublicationVersions({
                                 {(draft || files.length > 0) && (
                                     <GalleyFiles url={`${versionUrl}/galleys`} files={files} draft={draft} />
                                 )}
+                                {draft && <AccessForm url={versionUrl} version={version} />}
                                 {draft && pending && (
                                     <p className="text-sm text-muted-foreground">
                                         Approve or remove pending PDFs before publishing.
@@ -190,6 +200,50 @@ export default function PublicationVersions({
                 <PageNavigation page={page} lastPage={lastPage} url={(number) => `${versionsUrl}?page=${number}`} />
             </div>
         </JournalLayout>
+    );
+}
+
+function AccessForm({ url, version }: { url: string; version: Version }) {
+    return (
+        <Form
+            action={`${url}/access`}
+            method="put"
+            errorBag={`${url}/access`}
+            className="grid gap-3 border-t pt-4 sm:grid-cols-2"
+        >
+            {({ errors, processing }) => (
+                <>
+                    <label className="grid gap-2 text-sm">
+                        Full-text access
+                        <select
+                            name="access_status"
+                            className="rounded-md border bg-background px-3 py-2"
+                            defaultValue={version.access_status}
+                        >
+                            <option value="open">Open access</option>
+                            <option value="subscription">Subscription</option>
+                            <option value="restricted">Restricted</option>
+                            <option value="embargo">Embargo</option>
+                        </select>
+                        {errors.access_status && (
+                            <span role="alert" className="text-destructive">
+                                {errors.access_status}
+                            </span>
+                        )}
+                    </label>
+                    <AccountField
+                        type="date"
+                        name="embargo_date"
+                        label="Embargo ends (UTC)"
+                        defaultValue={version.embargo_date ?? ''}
+                        error={errors.embargo_date}
+                    />
+                    <Button type="submit" variant="outline" className="justify-self-start" disabled={processing}>
+                        Save access
+                    </Button>
+                </>
+            )}
+        </Form>
     );
 }
 

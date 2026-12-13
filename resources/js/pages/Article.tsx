@@ -1,3 +1,4 @@
+import { Link } from '@inertiajs/react';
 import { Authors, type Article } from '@/components/publications';
 import { buttonVariants } from '@/components/ui/button';
 import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
@@ -9,6 +10,8 @@ export default function ArticlePage({
     galleys,
     retraction,
     pdfBase,
+    requiresSubscription,
+    showSubscriptionSignIn,
 }: {
     journal: Journal;
     article: Article;
@@ -16,6 +19,8 @@ export default function ArticlePage({
     galleys: { id: number; label: string; locale: string }[];
     retraction: { date: string | null; reason: string | null } | null;
     pdfBase: string | null;
+    requiresSubscription: boolean;
+    showSubscriptionSignIn: boolean;
 }) {
     const articleUrl = pdfBase ?? (article.slug && `/manuscripts/${encodeURIComponent(article.slug)}`);
     return (
@@ -58,6 +63,16 @@ export default function ArticlePage({
                             </a>
                         )}
                     </div>
+                )}
+                {requiresSubscription && (
+                    <p className="mt-5 rounded-md border px-4 py-3 text-sm">
+                        Full text requires a subscription to {journal.name}.
+                        {showSubscriptionSignIn && (
+                            <Link href="/login" className="ml-2 underline">
+                                Sign in
+                            </Link>
+                        )}
+                    </p>
                 )}
                 {retraction ? (
                     <section
