@@ -25,8 +25,8 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - PayPal Checkout and refunds for manuscript fees and prepaid subscriptions
 - Scheduled renewal reminders for individual online subscriptions
 
-Automatic XML-to-HTML conversion, automatic subscription billing, and production
-data transfer remain part of the migration.
+Automatic subscription billing and production data transfer remain part of the
+migration.
 
 ## Run locally
 
@@ -129,8 +129,12 @@ when their access permits it.
 
 PDFs open inline, and standalone HTML and XHTML open with browser isolation.
 Embed styles and images in HTML when needed. The browser blocks scripts,
-forms, and external resources in these views. XML, EPUB, and MOBI galleys
-are offered as downloads. The canonical `/pdf` endpoint serves the primary
+forms, and external resources in these views. Local UTF-8 JATS article XML is
+rendered as HTML in the editor preview and reader view. The renderer includes
+article titles, abstracts, sections, lists, tables, captions, and references.
+It reads the XML source without fetching DTDs or assets. Original XML is
+available through **Download XML**. XML that cannot be rendered, EPUB, and MOBI
+are served as attachments. The canonical `/pdf` endpoint serves the primary
 approved PDF or the existing PDF proof.
 
 Editors can also add or edit external HTTPS links on draft versions. Editing

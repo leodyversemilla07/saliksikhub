@@ -323,19 +323,47 @@ async fn article_pdf(journal: i64, slug: String, request: &Request) -> laravel::
     ))
 }
 
-pub async fn galley(Params((slug, galley)): Params<(String, i64)>, request: Request) -> laravel::Result<Response> {
+pub async fn galley(
+    Params((slug, galley)): Params<(String, i64)>,
+    Query(options): Query<galleys::Delivery>,
+    request: Request,
+) -> laravel::Result<Response> {
     let journal = journals::current(&request).await?.or_abort(404)?;
-    article_galley(journal.id, &slug, galley, &request).await
+    article_galley(
+        journal.id,
+        &slug,
+        galley,
+        options.download.unwrap_or_default(),
+        &request,
+    )
+    .await
 }
 
-pub async fn permanent_galley(Params((id, galley)): Params<(i64, i64)>, request: Request) -> laravel::Result<Response> {
+pub async fn permanent_galley(
+    Params((id, galley)): Params<(i64, i64)>,
+    Query(options): Query<galleys::Delivery>,
+    request: Request,
+) -> laravel::Result<Response> {
     let (journal, slug) = publication_location(id).await?;
-    article_galley(journal.id, &slug, galley, &request).await
+    article_galley(
+        journal.id,
+        &slug,
+        galley,
+        options.download.unwrap_or_default(),
+        &request,
+    )
+    .await
 }
 
-async fn article_galley(journal: i64, slug: &str, galley: i64, request: &Request) -> laravel::Result<Response> {
+async fn article_galley(
+    journal: i64,
+    slug: &str,
+    galley: i64,
+    download: bool,
+    request: &Request,
+) -> laravel::Result<Response> {
     let subscriber = subscriptions::can_read(journal, request).await?;
-    galleys::public_response(galleys::public_files(journal, slug, subscriber), galley, false).await
+    galleys::public_response(galleys::public_files(journal, slug, subscriber), galley, download).await
 }
 
 async fn publication_location(id: i64) -> laravel::Result<(journals::Journal, String)> {

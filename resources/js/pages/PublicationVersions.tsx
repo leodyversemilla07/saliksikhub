@@ -351,6 +351,16 @@ function GalleyFiles({
                                 >
                                     {file.label}
                                 </a>
+                                {!file.remote_url && ['application/xml', 'text/xml'].includes(file.mime_type) && (
+                                    <a
+                                        href={`${fileUrl}?download=true`}
+                                        className="underline"
+                                        hrefLang={file.locale}
+                                        aria-label={`Download XML source for ${file.label}`}
+                                    >
+                                        Download XML
+                                    </a>
+                                )}
                                 {file.remote_url && <Badge variant="secondary">External link</Badge>}
                                 {draft && (
                                     <>

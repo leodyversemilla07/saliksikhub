@@ -10,6 +10,7 @@ use crate::http::middleware::record_usage::Usage;
 use crate::models::User;
 
 pub mod external;
+mod xml;
 
 const PDF: &str = "application/pdf";
 const HTML: &str = "text/html";
@@ -56,6 +57,11 @@ pub struct Upload {
     file: UploadedFile,
 }
 
+#[laravel::query]
+pub struct Delivery {
+    pub(super) download: Option<bool>,
+}
+
 pub async fn store(
     user: Authenticated<User>,
     Params((id, version)): Params<(i64, i64)>,
@@ -93,6 +99,7 @@ pub async fn store(
 pub async fn preview(
     user: Authenticated<User>,
     Params((id, version, galley)): Params<(i64, i64, i64)>,
+    Query(options): Query<Delivery>,
     request: Request,
 ) -> laravel::Result<Response> {
     let journal = editorial::editing_journal(&user, &request).await?;
@@ -107,7 +114,7 @@ pub async fn preview(
         .or_abort(404)?;
     match remote {
         Some(url) => external::redirect_input(&url),
-        None => file_response(&path, &mime, false),
+        None => local_response(&path, &mime, options.download.unwrap_or_default()).await,
     }
 }
 
@@ -244,7 +251,7 @@ pub(super) async fn public_response(query: db::Builder, galley: i64, download: b
         manuscript,
         galley: Some(galley),
     }
-    .response(file_response(&path, &mime, download)?))
+    .response(local_response(&path, &mime, download).await?))
 }
 
 pub(super) fn primary(column: &str) -> db::Builder {
@@ -259,6 +266,16 @@ pub(super) fn primary(column: &str) -> db::Builder {
 
 pub(super) fn serve(path: &str) -> laravel::Result<Response> {
     file_response(path, PDF, false)
+}
+
+async fn local_response(path: &str, mime: &str, download: bool) -> laravel::Result<Response> {
+    if !download
+        && matches!(mime, XML | "text/xml")
+        && let Some(html) = xml::preview(path).await?
+    {
+        return Ok(html);
+    }
+    file_response(path, mime, download)
 }
 
 fn file_response(path: &str, mime: &str, download: bool) -> laravel::Result<Response> {

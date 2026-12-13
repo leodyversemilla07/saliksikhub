@@ -1,4 +1,5 @@
 import { Link } from '@inertiajs/react';
+import { Fragment } from 'react';
 import { Authors, type Article } from '@/components/publications';
 import { buttonVariants } from '@/components/ui/button';
 import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
@@ -51,18 +52,30 @@ export default function ArticlePage({
                 {(galleys.length > 0 || showProof) && articleUrl && (
                     <div className="mt-5 flex flex-wrap gap-2">
                         {galleys.map((galley) => (
-                            <a
-                                key={galley.id}
-                                href={`${articleUrl}/galleys/${galley.id}`}
-                                hrefLang={galley.locale}
-                                referrerPolicy={galley.external_host ? 'no-referrer' : undefined}
-                                className={buttonVariants({ variant: 'outline' })}
-                            >
-                                {galley.label}
-                                {galley.external_host && (
-                                    <span className="text-muted-foreground">({galley.external_host})</span>
-                                )}
-                            </a>
+                            <Fragment key={galley.id}>
+                                <a
+                                    href={`${articleUrl}/galleys/${galley.id}`}
+                                    hrefLang={galley.locale}
+                                    referrerPolicy={galley.external_host ? 'no-referrer' : undefined}
+                                    className={buttonVariants({ variant: 'outline' })}
+                                >
+                                    {galley.label}
+                                    {galley.external_host && (
+                                        <span className="text-muted-foreground">({galley.external_host})</span>
+                                    )}
+                                </a>
+                                {!galley.external_host &&
+                                    ['application/xml', 'text/xml'].includes(galley.mime_type) && (
+                                        <a
+                                            href={`${articleUrl}/galleys/${galley.id}?download=true`}
+                                            hrefLang={galley.locale}
+                                            className={buttonVariants({ variant: 'ghost' })}
+                                            aria-label={`Download XML source for ${galley.label}`}
+                                        >
+                                            Download XML
+                                        </a>
+                                    )}
+                            </Fragment>
                         ))}
                         {showProof && (
                             <a href={`${articleUrl}/pdf`} className={buttonVariants({ variant: 'outline' })}>

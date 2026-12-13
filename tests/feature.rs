@@ -2613,9 +2613,29 @@ async fn alternate_galleys_follow_version_approval_and_full_text_access(app: App
     let html = b"<!doctype html><html lang=\"en\"><title>Field research</title><p>HTML galley</p></html>".to_vec();
     let xhtml =
         b"<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><p>XHTML galley</p></html>".to_vec();
-    let xml =
-        b"<?xml version=\"1.0\"?><!DOCTYPE article SYSTEM \"JATS.dtd\"><article><body>XML galley</body></article>"
-            .to_vec();
+    let xml = br#"<?xml version="1.0"?>
+<?xml-stylesheet href="https://example.invalid/transform.xsl"?>
+<!DOCTYPE article SYSTEM "https://example.invalid/JATS.dtd" [
+    <!ENTITY external SYSTEM "file:///unavailable">
+]>
+<article xmlns:xlink="http://www.w3.org/1999/xlink">
+  <front><article-meta>
+    <title-group><article-title>Field &amp; coastal research</article-title></title-group>
+    <abstract><p>Results from <italic>field sites</italic>.</p></abstract>
+  </article-meta></front>
+  <body><sec><title>Findings</title>
+    <p>XML galley &#x2014; &external; <![CDATA[<img src="ignored">]]></p>
+    <p><ext-link xlink:href="javascript:alert(1)">Source link</ext-link></p>
+    <script>discard script text</script>
+    <list list-type="order"><list-item><p>First sample</p></list-item></list>
+    <table-wrap><caption><p>Sampling sites</p></caption><table><tbody>
+      <tr><th colspan="2" onclick="alert(1)">Region</th></tr><tr><td>A</td><td>B</td></tr>
+    </tbody></table></table-wrap>
+  </sec></body>
+  <back><ref-list><title>References</title><ref><mixed-citation>Research archive.</mixed-citation></ref></ref-list></back>
+</article>"#
+        .to_vec();
+    let other_xml = b"<records><record>Data export</record></records>".to_vec();
     let mut epub = vec![0; 30];
     epub[..4].copy_from_slice(b"PK\x03\x04");
     epub.extend_from_slice(b"mimetypeapplication/epub+zip");
@@ -2631,9 +2651,10 @@ async fn alternate_galleys_follow_version_approval_and_full_text_access(app: App
     let formats = [
         ("HTML", "article.html", html, "text/html; charset=utf-8"),
         ("XHTML", "article.xhtml", xhtml, "text/html; charset=utf-8"),
-        ("XML", "article.xml", xml, "application/xml"),
+        ("XML", "article.xml", xml, "text/html; charset=utf-8"),
         ("EPUB", "article.epub", epub, "application/epub+zip"),
         ("MOBI", "article.mobi", mobi, "application/x-mobipocket-ebook"),
+        ("Metadata XML", "article.xml", other_xml, "application/xml"),
     ];
     let publish = format!("{versions}/{version}/publish");
     let mut files = Vec::new();
@@ -2662,6 +2683,21 @@ async fn alternate_galleys_follow_version_approval_and_full_text_access(app: App
         .assert_ok()
         .assert_header("x-content-type-options", "nosniff")
         .assert_header("referrer-policy", "no-referrer");
+    let (xml_id, _, _, xml_source, _, xml_link) = &files[2];
+    let xml_preview = format!("{upload}/{xml_id}");
+    app.get(&xml_preview).acting_as(&reader).await.assert_status(403);
+    app.get(&xml_preview)
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_see_html("<h1>Field &amp; coastal research</h1>");
+    let source = app.get(format!("{xml_preview}?download=true")).acting_as(&editor).await;
+    source
+        .assert_ok()
+        .assert_header("content-type", "application/xml")
+        .assert_header("content-disposition", "attachment; filename=\"article.xml\"");
+    assert_eq!(source.text().as_bytes(), xml_source);
+    app.get(format!("{xml_link}?download=true")).await.assert_status(404);
 
     for (file, ..) in &files {
         app.post(format!("{upload}/{file}/approve"))
@@ -2690,8 +2726,23 @@ async fn alternate_galleys_follow_version_approval_and_full_text_access(app: App
             .assert_ok()
             .assert_header("content-type", mime)
             .assert_header("cache-control", "private, no-store");
-        assert_eq!(response.text().as_bytes(), bytes);
-        if matches!(*label, "HTML" | "XHTML") {
+        if *label == "XML" {
+            response
+                .assert_header("content-disposition", "inline; filename=\"article.html\"")
+                .assert_see_html("<h1>Field &amp; coastal research</h1>")
+                .assert_see_html("<em>field sites</em>")
+                .assert_see_html("<h2>Findings</h2>")
+                .assert_see_html("XML galley — &amp;external; &lt;img src=&quot;ignored&quot;&gt;")
+                .assert_see_html("<ol><li><p>First sample</p></li></ol>")
+                .assert_see_html("<th colspan=\"2\">Region</th>")
+                .assert_see_html("<h2>References</h2><div>Research archive.</div>")
+                .assert_dont_see("https://example.invalid")
+                .assert_dont_see("javascript:")
+                .assert_dont_see("discard script text");
+        } else {
+            assert_eq!(response.text().as_bytes(), bytes);
+        }
+        if matches!(*label, "HTML" | "XHTML" | "XML") {
             response.assert_header("content-security-policy",
                 "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
         } else {
@@ -2703,6 +2754,17 @@ async fn alternate_galleys_follow_version_approval_and_full_text_access(app: App
     app.get(format!("/galleys/{}/download", files[0].0))
         .await
         .assert_header("content-disposition", "attachment; filename=\"article.html\"");
+    for link in [
+        format!("{xml_link}?download=true"),
+        format!("/galleys/{xml_id}/download"),
+    ] {
+        let source = app.get(link).await;
+        source
+            .assert_ok()
+            .assert_header("content-type", "application/xml")
+            .assert_header("content-disposition", "attachment; filename=\"article.xml\"");
+        assert_eq!(source.text().as_bytes(), xml_source);
+    }
 
     app.post(&versions)
         .acting_as(&editor)
@@ -2715,7 +2777,7 @@ async fn alternate_galleys_follow_version_approval_and_full_text_access(app: App
             .filter(col("publication_id").eq(next))
             .count()
             .await?,
-        5
+        6
     );
 
     db::table("publications")
@@ -2723,6 +2785,11 @@ async fn alternate_galleys_follow_version_approval_and_full_text_access(app: App
         .update(values! { access_status: "subscription" })
         .await?;
     app.get(&files[0].5).acting_as(&reader).await.assert_status(404);
+    app.get(xml_link).acting_as(&reader).await.assert_status(404);
+    app.get(format!("{xml_link}?download=true"))
+        .acting_as(&reader)
+        .await
+        .assert_status(404);
     let plan = db::table("subscription_types")
         .insert_get_id(
             values! {
@@ -2739,12 +2806,22 @@ async fn alternate_galleys_follow_version_approval_and_full_text_access(app: App
         })
         .await?;
     app.get(&files[0].5).acting_as(&reader).await.assert_ok();
+    db::table("galleys")
+        .filter(col("id").eq(*xml_id))
+        .update(values! { mime_type: "text/xml" })
+        .await?;
+    app.get(xml_link)
+        .acting_as(&reader)
+        .await
+        .assert_ok()
+        .assert_see_html("<h2>Findings</h2>");
     app.post(format!("{versions}/{version}/retract"))
         .acting_as(&editor)
         .form([("reason", "Withdrawn following a correction review.")])
         .await
         .assert_redirect_to(&versions);
     app.get(&files[0].5).acting_as(&reader).await.assert_status(404);
+    app.get(xml_link).acting_as(&reader).await.assert_status(404);
     Ok(())
 }
 
