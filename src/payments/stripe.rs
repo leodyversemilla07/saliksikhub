@@ -194,10 +194,16 @@ async fn record(session: &CheckoutSession) -> laravel::Result<()> {
                     .as_deref()
                     .filter(|id| stripe_identifier(id, "pi_"))
                     .or_abort(502)?;
+                let checkout_key = if checkout.payment_type == super::subscriptions::KIND {
+                    super::subscriptions::fulfill(&checkout, now).await?;
+                    None
+                } else {
+                    checkout.checkout_key.as_deref()
+                };
                 entry
                     .update(values! {
                         status: "completed", gateway_transaction_id: intent, stripe_session_id: &session.id,
-                        payment_method: "card", paid_at: now, updated_at: now,
+                        payment_method: "card", checkout_key: checkout_key, paid_at: now, updated_at: now,
                     })
                     .await?;
             }

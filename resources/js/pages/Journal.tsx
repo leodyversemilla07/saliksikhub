@@ -18,12 +18,14 @@ export default function JournalPageView({
     page,
     pages,
     sections,
+    subscriptionPlans,
 }: {
     journal: Journal | null;
     journals: Journal[];
     page: JournalPage | null;
     pages: JournalPage[];
     sections: Section[];
+    subscriptionPlans: boolean;
 }) {
     const inertia = usePage<{ journalAppearance?: JournalAppearance | null }>();
     const cover =
@@ -65,13 +67,18 @@ export default function JournalPageView({
                     </select>
                 </label>
             )}
-            {pages.length > 0 && (
+            {(pages.length > 0 || subscriptionPlans) && (
                 <nav aria-label="Journal pages" className="mt-8 flex flex-wrap gap-4 text-sm">
                     {pages.map((entry) => (
                         <Link className="underline" key={entry.id} href={`/page/${encodeURIComponent(entry.slug)}`}>
                             {entry.title}
                         </Link>
                     ))}
+                    {subscriptionPlans && journal && (
+                        <Link className="underline" href={`/journals/${journal.id}/subscriptions`}>
+                            Subscriptions
+                        </Link>
+                    )}
                 </nav>
             )}
             <div className="mt-10 grid gap-5">

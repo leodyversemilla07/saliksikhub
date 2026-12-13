@@ -16,6 +16,7 @@ type Plan = {
     format_online: boolean;
     format_print: boolean;
     is_active: boolean;
+    self_service: boolean;
 };
 
 type Subscription = {
@@ -57,6 +58,7 @@ function Networks({ ranges, error }: { ranges?: string | null; error?: string })
 }
 
 function PlanForm({ path, plan }: { path: string; plan?: Plan }) {
+    const [kind, setKind] = useState<Plan['subscription_type']>(plan?.subscription_type ?? 'individual');
     return (
         <Form action={path} method={plan ? 'put' : 'post'} className="grid gap-4 sm:grid-cols-2">
             {({ errors, processing }) => (
@@ -72,7 +74,14 @@ function PlanForm({ path, plan }: { path: string; plan?: Plan }) {
                     {!plan && (
                         <label className="grid content-start gap-2 text-sm">
                             Plan type
-                            <select name="subscription_type" className={fieldClass}>
+                            <select
+                                name="subscription_type"
+                                className={fieldClass}
+                                value={kind}
+                                onChange={(event) =>
+                                    setKind(event.target.value === 'institutional' ? 'institutional' : 'individual')
+                                }
+                            >
                                 <option value="individual">Individual</option>
                                 <option value="institutional">Institutional</option>
                             </select>
@@ -159,6 +168,22 @@ function PlanForm({ path, plan }: { path: string; plan?: Plan }) {
                         {errors.format_online && (
                             <span role="alert" className="text-destructive">
                                 {errors.format_online}
+                            </span>
+                        )}
+                        {kind === 'individual' && (
+                            <label className="flex items-center gap-2">
+                                <input
+                                    type="checkbox"
+                                    name="self_service"
+                                    value="1"
+                                    defaultChecked={plan?.self_service ?? false}
+                                />
+                                Allow readers to buy this plan online
+                            </label>
+                        )}
+                        {errors.self_service && (
+                            <span className="text-destructive" role="alert">
+                                {errors.self_service}
                             </span>
                         )}
                     </div>

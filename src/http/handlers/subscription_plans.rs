@@ -17,6 +17,7 @@ pub(super) struct Plan {
     format_online: bool,
     format_print: bool,
     pub(super) is_active: bool,
+    self_service: bool,
 }
 
 #[laravel::input]
@@ -41,6 +42,8 @@ pub struct PlanForm {
     format_print: bool,
     #[serde(default)]
     is_active: bool,
+    #[serde(default)]
+    self_service: bool,
 }
 
 pub async fn store(
@@ -53,13 +56,14 @@ pub async fn store(
     let Some(kind) = &form.subscription_type else {
         laravel::validation::invalid!(subscription_type => "Choose a plan type.");
     };
+    validate_checkout(&form, kind, cost)?;
     let now = laravel::now().timestamp();
     db::table("subscription_types")
         .insert(values! {
             journal_id: journal, name: form.name.trim(), description: form.description, cost_minor: cost,
             currency: &form.currency, duration_months: form.duration_months, subscription_type: kind,
             format_online: form.format_online, format_print: form.format_print, is_active: form.is_active,
-            created_at: now, updated_at: now,
+            self_service: form.self_service, created_at: now, updated_at: now,
         })
         .await?;
     Ok(Redirect::to(format!("/admin/journals/{journal}/subscriptions")))
@@ -72,12 +76,13 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     administration::for_journal(&user, journal).await?;
     let plan = plans(journal).filter(col("id").eq(plan));
-    plan.clone().exists().await?.then_some(()).or_abort(404)?;
+    let kind = plan.clone().value::<String>("subscription_type").await?.or_abort(404)?;
     let cost = validate(&form)?;
+    validate_checkout(&form, &kind, cost)?;
     plan.update(values! {
         name: form.name.trim(), description: form.description, cost_minor: cost, currency: &form.currency,
         duration_months: form.duration_months, format_online: form.format_online, format_print: form.format_print,
-        is_active: form.is_active, updated_at: laravel::now().timestamp(),
+        is_active: form.is_active, self_service: form.self_service, updated_at: laravel::now().timestamp(),
     })
     .await?;
     Ok(Redirect::to(format!("/admin/journals/{journal}/subscriptions")))
@@ -85,6 +90,18 @@ pub async fn update(
 
 pub(super) fn plans(journal: i64) -> db::Builder {
     db::table("subscription_types").filter(col("journal_id").eq(journal))
+}
+
+fn validate_checkout(form: &PlanForm, kind: &str, amount: i64) -> laravel::Result<()> {
+    if form.self_service && (kind != "individual" || !form.format_online) {
+        laravel::validation::invalid!(self_service => "Online checkout requires an individual plan with online access.");
+    }
+    if form.self_service
+        && (!crate::payments::supported_currency(&form.currency) || !(1..=99_999_999).contains(&amount))
+    {
+        laravel::validation::invalid!(price => "Online checkout requires a price between 0.01 and 999,999.99 in USD or PHP.");
+    }
+    Ok(())
 }
 
 fn validate(form: &PlanForm) -> laravel::Result<i64> {

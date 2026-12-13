@@ -12,6 +12,7 @@ export default function ArticlePage({
     pdfBase,
     requiresSubscription,
     showSubscriptionSignIn,
+    showSubscriptionPlans,
 }: {
     journal: Journal;
     article: Article;
@@ -21,6 +22,7 @@ export default function ArticlePage({
     pdfBase: string | null;
     requiresSubscription: boolean;
     showSubscriptionSignIn: boolean;
+    showSubscriptionPlans: boolean;
 }) {
     const articleUrl = pdfBase ?? (article.slug && `/manuscripts/${encodeURIComponent(article.slug)}`);
     return (
@@ -67,6 +69,11 @@ export default function ArticlePage({
                 {requiresSubscription && (
                     <p className="mt-5 rounded-md border px-4 py-3 text-sm">
                         Full text requires a subscription to {journal.name}.
+                        {showSubscriptionPlans && (
+                            <Link href={`/journals/${journal.id}/subscriptions`} className="ml-2 underline">
+                                View plans
+                            </Link>
+                        )}
                         {showSubscriptionSignIn && (
                             <Link href="/login" className="ml-2 underline">
                                 Sign in

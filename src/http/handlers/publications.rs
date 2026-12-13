@@ -159,6 +159,7 @@ async fn render_article(
             .is_some_and(|version| version.access_status == "subscription");
     let subscriber = subscriber_article && subscriptions::can_read(journal.id, request).await?;
     let requires_subscription = subscriber_article && !subscriber;
+    let show_plans = requires_subscription && crate::payments::subscriptions::is_available(journal.id).await?;
     let show_sign_in = requires_subscription && request.user::<crate::models::User>().await?.is_none();
     let galleys = match (article.current_publication_id, retraction.is_none()) {
         (Some(version), true) => galleys::reader_galleys(journal.id, &slug, version, subscriber).await?,
@@ -191,7 +192,8 @@ async fn render_article(
         props! { journal => journal, article => article, galleys => galleys,
         version => version.map(|version| format!("{}.{}", version.version_major, version.version_minor)),
         retraction => retraction, pdfBase => pdf_base,
-        requiresSubscription => requires_subscription, showSubscriptionSignIn => show_sign_in },
+        requiresSubscription => requires_subscription, showSubscriptionSignIn => show_sign_in,
+        showSubscriptionPlans => show_plans },
     );
     let mut response = match usage {
         Some(usage) => usage.response(page),

@@ -2,20 +2,16 @@ use std::net::IpAddr;
 
 use laravel::db::{self, col};
 use laravel::prelude::*;
+use laravel::time::civil::Date;
 
 use crate::models::User;
 
 pub(crate) async fn can_read(journal: i64, request: &Request) -> laravel::Result<bool> {
     let today = laravel::now().date();
-    let active = db::table("subscriptions as s")
-        .join("subscription_types as t", col("t.id").eq(col("s.subscription_type_id")))
-        .filter(col("t.journal_id").eq(journal) & col("t.format_online").eq(true))
-        .filter(col("s.status").eq("active") & col("s.date_start").le(today) & col("s.date_end").ge(today));
     let reader: Option<User> = request.user().await?;
     if let Some(reader) = reader.filter(|reader| reader.email_verified_at.is_some())
-        && active
-            .clone()
-            .filter(col("t.subscription_type").eq("individual") & col("s.user_id").eq(reader.id))
+        && online_terms(journal, reader.id)
+            .filter(col("s.date_start").le(today) & col("s.date_end").ge(today))
             .exists()
             .await?
     {
@@ -26,7 +22,8 @@ pub(crate) async fn can_read(journal: i64, request: &Request) -> laravel::Result
     if ip.is_unspecified() || ip.is_loopback() {
         return Ok(false);
     }
-    let ranges = active
+    let ranges = active(journal)
+        .filter(col("t.format_online").eq(true) & col("s.date_start").le(today) & col("s.date_end").ge(today))
         .filter(
             col("t.subscription_type").eq("institutional")
                 & (col("s.institution_id").is_not_null() | col("s.user_id").is_not_null()),
@@ -40,6 +37,31 @@ pub(crate) async fn can_read(journal: i64, request: &Request) -> laravel::Result
         .flatten()
         .filter_map(|range| IpRange::parse(&range))
         .any(|range| range.contains(ip)))
+}
+
+pub(crate) async fn access_through(journal: i64, reader: u64, today: Date) -> laravel::Result<Option<Date>> {
+    online_terms(journal, reader)
+        .filter(col("s.date_end").ge(today))
+        .order_by(col("s.date_end").desc())
+        .value("s.date_end")
+        .await
+}
+
+pub(crate) fn term_end(start: Date, months: i64) -> laravel::Result<Date> {
+    Ok(start.checked_add(months.months())?.yesterday()?)
+}
+
+fn online_terms(journal: i64, reader: u64) -> db::Builder {
+    let paid = db::table("subscription_checkouts").filter(col("payment_id").eq(col("s.payment_id")));
+    active(journal)
+        .filter(col("t.subscription_type").eq("individual") & col("s.user_id").eq(reader))
+        .filter(col("t.format_online").eq(true) | db::exists(paid))
+}
+
+fn active(journal: i64) -> db::Builder {
+    db::table("subscriptions as s")
+        .join("subscription_types as t", col("t.id").eq(col("s.subscription_type_id")))
+        .filter(col("t.journal_id").eq(journal) & col("s.status").eq("active"))
 }
 
 pub(crate) enum IpRange {

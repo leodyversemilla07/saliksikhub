@@ -19,9 +19,10 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - Journal and article usage reports with CSV exports
 - Institution-scoped COUNTER 5.1 title and item reports through SUSHI
 - Journal subscription plans, individual access, and institutional IP access
+- Stripe Checkout for prepaid individual subscriptions and renewals
 - Stripe Checkout for manuscript fees and imported billing history
 
-Additional galley formats, subscription billing, PayPal checkout, gateway
+Additional galley formats, automatic subscription billing, PayPal checkout, gateway
 refunds, and the production data transfer remain part of the migration.
 
 ## Run locally
@@ -174,8 +175,20 @@ release. Article metadata and abstracts remain public.
 The legacy importer preserves plan and subscription IDs, dates, statuses, and
 IP ranges. Platform administrators can assign plans that lack a journal under
 **Unassigned legacy plans**. Assigning a plan makes its active grants apply to
-the chosen journal. Subscription checkout, renewal reminders, and automatic
-billing are pending.
+the chosen journal.
+
+Enable **Allow readers to buy this plan online** on a paid individual plan
+with online access. Checkout supports USD and PHP and uses the same Stripe
+credentials and webhook as manuscript fees. Online sales are off by default
+for existing plans.
+
+Verified readers can buy a fixed term from the journal's **Subscriptions**
+page and see their access dates in **My subscriptions**. Stripe confirmation
+creates one term for the journal and the signed-in buyer. A renewal starts
+the day after the reader's latest active or scheduled term ends. Each term
+uses the price and duration presented at checkout. Readers purchase each
+renewal themselves. Journal administrators manage institutional grants.
+Automatic charging and renewal reminders remain pending.
 
 ## Manuscript fees and payment history
 

@@ -39,12 +39,17 @@ export default function PaymentHistory({
             <Link href={administrator ? '/admin' : '/dashboard'} className="text-sm underline">
                 {administrator ? 'Journal administration' : 'Dashboard'}
             </Link>
+            {!administrator && (
+                <Link href="/my/subscriptions" className="ml-4 text-sm underline">
+                    My subscriptions
+                </Link>
+            )}
             <h1 className="mb-8 mt-4 font-serif text-5xl">Payment history</h1>
             {checkout && (
                 <p role="status" className="mb-6 rounded-md border p-4">
                     {checkout === 'returned'
                         ? 'This page shows the payment status once Stripe confirms it. If it is still pending, check again shortly.'
-                        : 'You left Checkout. You can return to the manuscript to resume a pending payment.'}
+                        : 'You left Checkout. Return to the manuscript or journal plan to resume a pending payment.'}
                 </p>
             )}
             {entries.length === 0 ? (

@@ -5,7 +5,10 @@ use laravel::time::civil::Date;
 use serde::Serialize;
 
 use super::{administration, subscription_plans};
-use crate::{models::User, subscriptions::IpRange};
+use crate::{
+    models::User,
+    subscriptions::{IpRange, term_end},
+};
 
 #[derive(db::FromRow, Serialize)]
 struct Grant {
@@ -149,10 +152,7 @@ pub async fn store(
         };
         let end = match form.date_end {
             Some(end) => end,
-            None => form
-                .date_start
-                .checked_add(plan.duration_months.months())?
-                .yesterday()?,
+            None => term_end(form.date_start, plan.duration_months)?,
         };
         check_dates(form.date_start, end, "active")?;
         let networks = ip_ranges(&plan.subscription_type, form.networks.as_deref())?;

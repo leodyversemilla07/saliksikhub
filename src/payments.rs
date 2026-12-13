@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::config::services::{ManuscriptFees, Stripe};
 
 pub(crate) mod stripe;
+pub(crate) mod subscriptions;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Fee {
@@ -76,10 +77,14 @@ pub(crate) struct FeeOption {
 #[derive(db::FromRow)]
 pub(super) struct Checkout {
     id: i64,
+    user_id: Option<u64>,
+    journal_id: Option<i64>,
+    payment_type: String,
     transaction_id: String,
     amount_minor: i64,
     currency: String,
     status: String,
+    checkout_key: Option<String>,
     description: String,
     expires_at: Timestamp,
     stripe_session_id: Option<String>,
@@ -154,17 +159,18 @@ pub(crate) async fn start(
         }
         check_price(amount, &currency, agreed_amount, agreed_currency)?;
 
-        let now = laravel::now().timestamp();
-        let expires = Timestamp::from_second(now.as_second() + 7200)?;
-        db::table("payments")
-            .insert_or_ignore(values! {
-                user_id: account, journal_id: journal, manuscript_id: manuscript, payment_type: fee.key(),
-                transaction_id: format!("SH-{}", laravel::str::ulid()), amount_minor: amount, currency: &currency,
-                status: "pending", payment_gateway: "stripe", checkout_key: key, description: fee.title(),
-                expires_at: expires, created_at: now, updated_at: now,
-            })
-            .await?;
-        Ok(Some(existing.first::<Checkout>().await?.or_abort(409)?))
+        let checkout = reserve(NewCheckout {
+            account,
+            journal,
+            manuscript: Some(manuscript),
+            kind: fee.key(),
+            title: fee.title(),
+            key: &key,
+            amount,
+            currency: &currency,
+        })
+        .await?;
+        Ok(Some(checkout))
     })
     .await?;
     let Some(checkout) = checkout else {
@@ -172,6 +178,33 @@ pub(crate) async fn start(
     };
     (checkout.status == "pending").then_some(()).or_abort(409)?;
     stripe::start(&stripe, &checkout).await
+}
+
+struct NewCheckout<'a> {
+    account: u64,
+    journal: i64,
+    manuscript: Option<i64>,
+    kind: &'a str,
+    title: &'a str,
+    key: &'a str,
+    amount: i64,
+    currency: &'a str,
+}
+
+async fn reserve(charge: NewCheckout<'_>) -> laravel::Result<Checkout> {
+    let now = laravel::now().timestamp();
+    let expires = Timestamp::from_second(now.as_second() + 7200)?;
+    let id = db::table("payments").insert_get_id(values! {
+        user_id: charge.account, journal_id: charge.journal, manuscript_id: charge.manuscript,
+        payment_type: charge.kind, transaction_id: format!("SH-{}", laravel::str::ulid()),
+        amount_minor: charge.amount, currency: charge.currency, status: "pending", payment_gateway: "stripe",
+        checkout_key: charge.key, description: charge.title, expires_at: expires, created_at: now, updated_at: now,
+    }, "id").await?;
+    db::table("payments")
+        .filter(col("id").eq(id))
+        .first()
+        .await?
+        .or_abort(409)
 }
 
 pub(crate) async fn reconcile(account: u64, id: i64) -> laravel::Result<()> {
@@ -200,12 +233,22 @@ fn check_price(amount: i64, currency: &str, agreed_amount: i64, agreed_currency:
 
 fn setup() -> Option<(Stripe, ManuscriptFees, String)> {
     let config = laravel::config();
+    let stripe = checkout_config()?;
+    let settings = config.section::<ManuscriptFees>();
+    let currency = settings.currency.to_ascii_uppercase();
+    supported_currency(&currency).then(|| (stripe, settings.clone(), currency))
+}
+
+fn checkout_config() -> Option<Stripe> {
+    let config = laravel::config();
     let stripe = config.section::<Stripe>();
     stripe.secret.as_deref().filter(|key| !key.is_empty())?;
     stripe.webhook_secret.as_deref().filter(|key| !key.is_empty())?;
-    let settings = config.section::<ManuscriptFees>();
-    let currency = settings.currency.to_ascii_uppercase();
-    matches!(currency.as_str(), "USD" | "PHP").then(|| (stripe.clone(), settings.clone(), currency))
+    Some(stripe.clone())
+}
+
+pub(crate) fn supported_currency(currency: &str) -> bool {
+    matches!(currency, "USD" | "PHP")
 }
 
 async fn already_paid(manuscript: i64, fee: Fee) -> laravel::Result<bool> {

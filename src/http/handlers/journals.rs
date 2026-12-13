@@ -196,7 +196,7 @@ pub(super) fn published_pages(journal_id: i64) -> db::Builder {
 }
 
 async fn render_page(journal: Option<Journal>, page: Option<JournalPage>) -> laravel::Result<Page> {
-    let (pages, sections) = match &journal {
+    let (pages, sections, subscriptions) = match &journal {
         Some(journal) => {
             let pages: Vec<JournalPage> = published_pages(journal.id)
                 .filter(col("show_in_menu").eq(true) & col("type").ne("home"))
@@ -217,9 +217,10 @@ async fn render_page(journal: Option<Journal>, page: Option<JournalPage>) -> lar
                 }
                 None => Vec::new(),
             };
-            (pages, sections)
+            let subscriptions = crate::payments::subscriptions::is_available(journal.id).await?;
+            (pages, sections, subscriptions)
         }
-        None => (Vec::new(), Vec::new()),
+        None => (Vec::new(), Vec::new(), false),
     };
 
     let journals: Vec<Journal> = active_journals().order_by("j.name").order_by("j.id").get().await?;
@@ -227,6 +228,7 @@ async fn render_page(journal: Option<Journal>, page: Option<JournalPage>) -> lar
         "Journal",
         props! {
             journal => journal, page => page, sections => sections, pages => pages, journals => journals,
+            subscriptionPlans => subscriptions,
         },
     ))
 }

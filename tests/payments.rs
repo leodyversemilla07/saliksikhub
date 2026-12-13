@@ -252,7 +252,8 @@ fn event(reference: &str, session: &str, status: &str, payment_status: &str, amo
         "type": if status == "expired" { "checkout.session.expired" } else { "checkout.session.completed" },
         "data": { "object": {
             "id": session, "mode": "payment", "client_reference_id": reference, "amount_total": amount,
-            "currency": "usd", "status": status, "payment_status": payment_status, "payment_intent": "pi_test_payment",
+            "currency": "usd", "status": status, "payment_status": payment_status,
+            "payment_intent": format!("pi_{}", session.strip_prefix("cs_").unwrap()),
         } }
     })
 }
@@ -279,7 +280,261 @@ async fn journal(slug: &str) -> laravel::Result<i64> {
 
 async fn manuscript(journal: i64, author: &User) -> laravel::Result<i64> {
     db::table("manuscripts").insert_get_id(values! {
-        journal_id: journal, user_id: author.id, title: "Research article", slug: "research", status: "submitted",
+        journal_id: journal, user_id: author.id, title: "Research article", slug: format!("research-{journal}"), status: "submitted",
         authors: "Example Author", abstract: "An abstract", keywords: "research", submission_date: Timestamp::UNIX_EPOCH,
     }, "id").await
+}
+
+#[laravel::test(app = billing_app)]
+async fn paid_subscription_terms_are_journal_scoped_and_renew_without_repeating_a_charge(
+    app: Application,
+) -> laravel::Result<()> {
+    app.travel_to("2026-12-13T14:00:00Z".parse::<Timestamp>()?);
+    let _disk = laravel::storage::fake("local")?;
+    let reader = User::factory().create().await?;
+    let stranger = User::factory().create().await?;
+    let unverified = User::factory().unverified().create().await?;
+    let editor = User::factory()
+        .state(|user, _| user.role("super_admin"))
+        .create()
+        .await?;
+    let journal = journal("subscriber-journal").await?;
+    let other = self::journal("other-journal").await?;
+    let store = format!("/journals/{journal}/subscriptions");
+    let admin = format!("/admin/journals/{journal}/subscription-plans");
+    let plan_fields = [
+        ("name", "Reader access"),
+        ("subscription_type", "individual"),
+        ("price", "12.50"),
+        ("currency", "USD"),
+        ("duration_months", "1"),
+        ("is_active", "1"),
+        ("format_online", "1"),
+        ("self_service", "1"),
+    ];
+    let mut library_fields = plan_fields;
+    library_fields[1].1 = "institutional";
+    app.post(&admin)
+        .acting_as(&editor)
+        .form(library_fields)
+        .await
+        .assert_invalid(&["self_service"]);
+    app.post(&admin)
+        .acting_as(&editor)
+        .form(plan_fields)
+        .await
+        .assert_redirect_to(format!("/admin/journals/{journal}/subscriptions"));
+    let plans = db::table("subscription_types").filter(col("journal_id").eq(journal));
+    let plan: i64 = plans.clone().value("id").await?.unwrap();
+    plans
+        .clone()
+        .insert(values! {
+            journal_id: journal, name: "Staff plan", currency: "USD", cost_minor: 2500,
+            duration_months: 3_i64, subscription_type: "individual",
+        })
+        .await?;
+    let action = format!("{store}/{plan}/checkout");
+    let approval = [
+        ("amount_minor", "1250"),
+        ("currency", "USD"),
+        ("duration_months", "1"),
+        ("access_through", ""),
+    ];
+
+    let http = client::fake()
+        .with(API, |request: &client::Request| {
+            let reference = request.header("Idempotency-Key").unwrap();
+            let data: std::collections::HashMap<_, _> = url::form_urlencoded::parse(request.body()).collect();
+            let session = format!("cs_test_{}", reference.strip_prefix("SH-").unwrap());
+            json!({
+                "id": session, "mode": "payment", "client_reference_id": reference,
+                "amount_total": data["line_items[0][price_data][unit_amount]"].parse::<i64>().unwrap(),
+                "currency": "usd", "status": "open", "payment_status": "unpaid", "url": CHECKOUT,
+            })
+        })
+        .prevent_stray_requests();
+
+    app.get(&store)
+        .await
+        .assert_inertia()
+        .component("JournalSubscriptions")
+        .equals("offers.0.id", plan)
+        .missing("offers.1")
+        .equals("accountState", "guest");
+    app.get(format!("/journals/{other}/subscriptions"))
+        .await
+        .assert_inertia()
+        .missing("offers.0");
+    app.post(&action).form(approval).await.assert_redirect_to("/login");
+    app.post(&action)
+        .acting_as(&unverified)
+        .form(approval)
+        .await
+        .assert_redirect_to("/verify-email");
+    app.post(format!("/journals/{other}/subscriptions/{plan}/checkout"))
+        .acting_as(&reader)
+        .form(approval)
+        .await
+        .assert_status(404);
+    app.post(&action)
+        .acting_as(&reader)
+        .json(json!({
+            "amount_minor": 1250, "currency": "USD", "duration_months": 12,
+        }))
+        .await
+        .assert_invalid(&["amount_minor"]);
+    http.assert_nothing_sent();
+
+    let pdf = reader_pdf(journal, &reader).await?;
+    let foreign_pdf = reader_pdf(other, &reader).await?;
+    app.get(&pdf).acting_as(&reader).await.assert_status(404);
+    app.post(&action)
+        .acting_as(&reader)
+        .header("X-Inertia", "true")
+        .form(approval)
+        .await
+        .assert_status(409)
+        .assert_header("X-Inertia-Location", CHECKOUT);
+    app.get(&store)
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("pending.amount_minor", 1250);
+    app.get(&store)
+        .acting_as(&stranger)
+        .await
+        .assert_inertia()
+        .equals("pending", serde_json::Value::Null);
+    app.get("/my/subscriptions")
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("pending.0.id", journal);
+    app.assert_database_count("subscriptions", 0).await;
+
+    let current = db::table("payments").filter(col("status").eq("pending"));
+    let (payment, reference, session): (i64, String, String) = current
+        .clone()
+        .select(["id", "transaction_id", "stripe_session_id"])
+        .first()
+        .await?
+        .unwrap();
+
+    plans
+        .clone()
+        .filter(col("id").eq(plan))
+        .update(values! { cost_minor: 3000_i64, duration_months: 2_i64, format_online: false, is_active: false })
+        .await?;
+    app.get(&store)
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("pending.duration_months", 1)
+        .missing("offers.0");
+
+    let instant = laravel::now().timestamp().as_second();
+    let paid = event(&reference, &session, "complete", "paid", 1250).to_string();
+    post_event(&app, &paid, instant).await.assert_no_content();
+    post_event(&app, &paid, instant).await.assert_no_content();
+    app.assert_database_has(
+        "subscriptions",
+        json!({
+            "payment_id": payment, "subscription_type_id": plan, "user_id": reader.id,
+            "date_start": "2026-12-13", "date_end": "2027-01-12", "status": "active",
+        }),
+    )
+    .await;
+    app.assert_database_count("subscriptions", 1).await;
+    app.get(&pdf).acting_as(&reader).await.assert_ok();
+    app.get(&pdf).acting_as(&stranger).await.assert_status(404);
+    app.get(&foreign_pdf).acting_as(&reader).await.assert_status(404);
+    app.get("/my/subscriptions")
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .component("ReaderSubscriptions")
+        .equals("terms.0.date_end", "2027-01-12")
+        .missing("pending.0");
+
+    plans
+        .filter(col("id").eq(plan))
+        .update(values! { format_online: true, is_active: true })
+        .await?;
+    app.get(&store)
+        .acting_as(&reader)
+        .await
+        .assert_inertia()
+        .equals("accessThrough", "2027-01-12")
+        .equals("offers.0.cost_minor", 3000);
+    let renewal = [
+        ("amount_minor", "3000"),
+        ("currency", "USD"),
+        ("duration_months", "2"),
+        ("access_through", "2027-01-12"),
+    ];
+    app.post(&action)
+        .acting_as(&reader)
+        .json(json!({
+            "amount_minor": 3000, "currency": "USD", "duration_months": 2,
+        }))
+        .await
+        .assert_invalid(&["amount_minor"]);
+    app.post(&action)
+        .acting_as(&reader)
+        .header("X-Inertia", "true")
+        .form(renewal)
+        .await
+        .assert_status(409)
+        .assert_header("X-Inertia-Location", CHECKOUT);
+
+    let (renewal_id, reference, session): (i64, String, String) = current
+        .select(["id", "transaction_id", "stripe_session_id"])
+        .first()
+        .await?
+        .unwrap();
+    assert_ne!(renewal_id, payment);
+    let paid = event(&reference, &session, "complete", "paid", 3000).to_string();
+    post_event(&app, &paid, instant).await.assert_no_content();
+    app.assert_database_has(
+        "subscriptions",
+        json!({
+            "payment_id": renewal_id, "date_start": "2027-01-13", "date_end": "2027-03-12", "status": "active",
+        }),
+    )
+    .await;
+    app.post(&action)
+        .acting_as(&reader)
+        .form(renewal)
+        .await
+        .assert_invalid(&["amount_minor"]);
+    http.assert_sent_count(2);
+
+    app.travel_to("2027-01-13T00:00:00Z".parse::<Timestamp>()?);
+    app.get(&pdf).acting_as(&reader).await.assert_ok();
+    app.travel_to("2027-03-13T00:00:00Z".parse::<Timestamp>()?);
+    app.get(&pdf).acting_as(&reader).await.assert_status(404);
+    Ok(())
+}
+
+async fn reader_pdf(journal: i64, reader: &User) -> laravel::Result<String> {
+    let item = manuscript(journal, reader).await?;
+    let version = db::table("publications")
+        .insert_get_id(
+            values! {
+                manuscript_id: item, status: "published", version_stage: "published", access_status: "subscription",
+            },
+            "id",
+        )
+        .await?;
+    let file = format!("test/{item}.pdf");
+    laravel::storage::disk("local")?
+        .put(&file, "%PDF-1.4\nReader fixture\n%%EOF")
+        .await?;
+    db::table("manuscripts")
+        .filter(col("id").eq(item))
+        .update(values! {
+            current_publication_id: version, status: "published", final_pdf_path: &file,
+        })
+        .await?;
+    Ok(format!("/publications/{item}/pdf"))
 }

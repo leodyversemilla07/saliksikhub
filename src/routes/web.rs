@@ -5,8 +5,8 @@ use laravel::prelude::*;
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, checkout, cms_admin, decisions,
     editorial, galleys, install, issues, journals, member_admin, menus, notifications, payment_history, production,
-    publication_versions, publications, reviews, search_index, session, submissions, subscription_plans, subscriptions,
-    themes, usage,
+    publication_versions, publications, reader_subscriptions, reviews, search_index, session, submissions,
+    subscription_checkout, subscription_plans, subscriptions, themes, usage,
 };
 use crate::http::middleware::record_usage::track;
 
@@ -29,6 +29,11 @@ pub fn routes(route: &mut Router) {
             route.get("/dashboard", session::dashboard);
             route.get("/admin", administration::index);
             route.get("/payments", payment_history::index);
+            route.get("/my/subscriptions", reader_subscriptions::index);
+            route.post(
+                "/journals/{journal}/subscriptions/{plan}/checkout",
+                subscription_checkout::store,
+            );
             route.get("/admin/payments", payment_history::platform);
             route.get("/admin/institutions", catalog_admin::institutions);
             route.get("/admin/institutions/create", catalog_admin::new_institution);
@@ -223,6 +228,7 @@ pub fn routes(route: &mut Router) {
     route.get("/api/journals", journals::index);
     route.get("/api/menu", menus::public_index);
     route.post("/journals/{journal}/switch", journals::switch);
+    route.get("/journals/{journal}/subscriptions", reader_subscriptions::show);
     route.get("/journals/{journal}/favicon", themes::favicon);
     route.get("/journals/{journal}/assets/{kind}", branding::public_asset);
     route.get("/announcements", announcements::index);

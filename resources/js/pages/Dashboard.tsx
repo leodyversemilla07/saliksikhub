@@ -53,6 +53,9 @@ export default function Dashboard({
                     <Link href="/payments" className="mb-5 block underline">
                         Payment history
                     </Link>
+                    <Link href="/my/subscriptions" className="mb-5 block underline">
+                        My subscriptions
+                    </Link>
                     <Link href="/profile" className="mb-5 block underline">
                         Profile
                     </Link>
