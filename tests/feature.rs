@@ -2568,3 +2568,182 @@ async fn subscriber_article(journal: i64, slug: &str, author: &User) -> laravel:
         .await?;
     Ok((article, galley))
 }
+
+#[laravel::test]
+async fn alternate_galleys_follow_version_approval_and_full_text_access(app: Application) -> laravel::Result<()> {
+    use laravel::{db::col, http::client::Attachment, storage};
+
+    let _disk = storage::fake("local")?;
+    let journal = journal("multi-format").await?;
+    let editor = cms_editor(journal).await?;
+    let reader = User::factory().create().await?;
+    let manuscript = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                journal_id: journal, user_id: editor.id, title: "Field research", slug: "field-research",
+                authors: "A. Santos", abstract: "Public abstract", keywords: "research", status: "published",
+            },
+            "id",
+        )
+        .await?;
+    let versions = format!("/editor/manuscripts/{manuscript}/versions");
+    let correction = [
+        ("title", "Field research revised"),
+        ("summary", "Public abstract"),
+        ("keywords", "research"),
+    ];
+    app.post(&versions)
+        .acting_as(&editor)
+        .form(correction)
+        .await
+        .assert_redirect_to(&versions);
+    let draft = db::table("publications").filter(col("manuscript_id").eq(manuscript) & col("status").eq("draft"));
+    let version: i64 = draft.clone().value("id").await?.unwrap();
+    let upload = format!("{versions}/{version}/galleys");
+    app.post(&upload)
+        .acting_as(&editor)
+        .form([("label", "Malformed XML")])
+        .attach(
+            "file",
+            Attachment::from_data(b"<article><body></article>".to_vec(), "malformed.xml"),
+        )
+        .await
+        .assert_invalid(&["file"]);
+
+    let html = b"<!doctype html><html lang=\"en\"><title>Field research</title><p>HTML galley</p></html>".to_vec();
+    let xhtml =
+        b"<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><p>XHTML galley</p></html>".to_vec();
+    let xml =
+        b"<?xml version=\"1.0\"?><!DOCTYPE article SYSTEM \"JATS.dtd\"><article><body>XML galley</body></article>"
+            .to_vec();
+    let mut epub = vec![0; 30];
+    epub[..4].copy_from_slice(b"PK\x03\x04");
+    epub.extend_from_slice(b"mimetypeapplication/epub+zip");
+    let mut mobi = vec![0; 69];
+    mobi[60..68].copy_from_slice(b"BOOKMOBI");
+    app.post(&upload)
+        .acting_as(&editor)
+        .form([("label", "Invalid EPUB")])
+        .attach("file", Attachment::from_data(b"Plain text".to_vec(), "invalid.epub"))
+        .await
+        .assert_invalid(&["file"]);
+
+    let formats = [
+        ("HTML", "article.html", html, "text/html; charset=utf-8"),
+        ("XHTML", "article.xhtml", xhtml, "text/html; charset=utf-8"),
+        ("XML", "article.xml", xml, "application/xml"),
+        ("EPUB", "article.epub", epub, "application/epub+zip"),
+        ("MOBI", "article.mobi", mobi, "application/x-mobipocket-ebook"),
+    ];
+    let publish = format!("{versions}/{version}/publish");
+    let mut files = Vec::new();
+    for (label, filename, bytes, mime) in formats {
+        app.post(&upload)
+            .acting_as(&editor)
+            .form([("label", label)])
+            .attach("file", Attachment::from_data(bytes.clone(), filename))
+            .await
+            .assert_redirect_to(&versions);
+        let file: i64 = db::table("galleys")
+            .filter(col("publication_id").eq(version) & col("label").eq(label))
+            .value("id")
+            .await?
+            .unwrap();
+        let link = format!("/publications/{manuscript}/galleys/{file}");
+        app.get(&link).await.assert_status(404);
+        files.push((file, label, filename, bytes, mime, link));
+    }
+    app.post(&publish).acting_as(&editor).await.assert_invalid(&["galleys"]);
+    let preview = format!("{upload}/{}", files[0].0);
+    app.get(&preview).acting_as(&reader).await.assert_status(403);
+    app.get(&preview)
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_header("x-content-type-options", "nosniff")
+        .assert_header("referrer-policy", "no-referrer");
+
+    for (file, ..) in &files {
+        app.post(format!("{upload}/{file}/approve"))
+            .acting_as(&editor)
+            .await
+            .assert_redirect_to(&versions);
+    }
+    app.post(&publish)
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    app.get(format!("/publications/{manuscript}"))
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("article.has_pdf", false)
+        .equals("galleys.0.mime_type", "text/html")
+        .equals("galleys.4.mime_type", "application/x-mobipocket-ebook");
+    app.get(format!("/publications/{manuscript}/pdf"))
+        .await
+        .assert_status(404);
+
+    for (file, label, filename, bytes, mime, link) in &files {
+        let response = app.get(link).await;
+        response
+            .assert_ok()
+            .assert_header("content-type", mime)
+            .assert_header("cache-control", "private, no-store");
+        assert_eq!(response.text().as_bytes(), bytes);
+        if matches!(*label, "HTML" | "XHTML") {
+            response.assert_header("content-security-policy",
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+        } else {
+            response.assert_header("content-disposition", &format!("attachment; filename=\"{filename}\""));
+        }
+        app.assert_database_has("galleys", json!({ "id": file, "download_count": 1 }))
+            .await;
+    }
+    app.get(format!("/galleys/{}/download", files[0].0))
+        .await
+        .assert_header("content-disposition", "attachment; filename=\"article.html\"");
+
+    app.post(&versions)
+        .acting_as(&editor)
+        .form(correction)
+        .await
+        .assert_redirect_to(&versions);
+    let next: i64 = draft.value("id").await?.unwrap();
+    assert_eq!(
+        db::table("galleys")
+            .filter(col("publication_id").eq(next))
+            .count()
+            .await?,
+        5
+    );
+
+    db::table("publications")
+        .filter(col("id").eq(version))
+        .update(values! { access_status: "subscription" })
+        .await?;
+    app.get(&files[0].5).acting_as(&reader).await.assert_status(404);
+    let plan = db::table("subscription_types")
+        .insert_get_id(
+            values! {
+                journal_id: journal, name: "Individual", cost_minor: 0, currency: "USD",
+                duration_months: 12_i64, subscription_type: "individual",
+            },
+            "id",
+        )
+        .await?;
+    db::table("subscriptions")
+        .insert(values! {
+            subscription_type_id: plan, user_id: reader.id,
+            date_start: "2000-01-01", date_end: "2099-12-31", status: "active",
+        })
+        .await?;
+    app.get(&files[0].5).acting_as(&reader).await.assert_ok();
+    app.post(format!("{versions}/{version}/retract"))
+        .acting_as(&editor)
+        .form([("reason", "Withdrawn following a correction review.")])
+        .await
+        .assert_redirect_to(&versions);
+    app.get(&files[0].5).acting_as(&reader).await.assert_status(404);
+    Ok(())
+}

@@ -7,7 +7,7 @@ use crate::counter;
 #[derive(Clone, Copy)]
 pub(crate) enum Usage {
     Article(i64),
-    Pdf { manuscript: i64, galley: Option<i64> },
+    FullText { manuscript: i64, galley: Option<i64> },
 }
 
 impl Usage {
@@ -43,7 +43,7 @@ pub async fn track(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     if let Some(usage) = response.extensions_mut().remove::<Usage>() {
         let successful = response.status() == 200
-            || (matches!(usage, Usage::Pdf { .. })
+            || (matches!(usage, Usage::FullText { .. })
                 && response.status() == 206
                 && response
                     .headers()
@@ -56,7 +56,7 @@ pub async fn track(request: Request, next: Next) -> Response {
             if let Some(reader) = session {
                 let (manuscript, download) = match usage {
                     Usage::Article(id) => (id, false),
-                    Usage::Pdf { manuscript, .. } => (manuscript, true),
+                    Usage::FullText { manuscript, .. } => (manuscript, true),
                 };
                 if let Err(error) = counter::record(manuscript, download, &reader).await {
                     tracing::warn!(?error, "COUNTER usage could not be recorded");
@@ -70,7 +70,7 @@ pub async fn track(request: Request, next: Next) -> Response {
 async fn record(usage: Usage) -> laravel::Result<()> {
     let (manuscript, article_views, full_text_requests, galley) = match usage {
         Usage::Article(manuscript) => (manuscript, 1_i64, 0_i64, None),
-        Usage::Pdf { manuscript, galley } => (manuscript, 0, 1, galley),
+        Usage::FullText { manuscript, galley } => (manuscript, 0, 1, galley),
     };
     let now = laravel::now();
     db::transaction(async |_| {

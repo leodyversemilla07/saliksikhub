@@ -17,7 +17,7 @@ export default function ArticlePage({
     journal: Journal;
     article: Article;
     version: string | null;
-    galleys: { id: number; label: string; locale: string }[];
+    galleys: { id: number; label: string; locale: string; mime_type: string }[];
     retraction: { date: string | null; reason: string | null } | null;
     pdfBase: string | null;
     requiresSubscription: boolean;
@@ -25,6 +25,7 @@ export default function ArticlePage({
     showSubscriptionPlans: boolean;
 }) {
     const articleUrl = pdfBase ?? (article.slug && `/manuscripts/${encodeURIComponent(article.slug)}`);
+    const showProof = article.has_pdf && !galleys.some((galley) => galley.mime_type === 'application/pdf');
     return (
         <JournalLayout journal={journal} title={article.title}>
             <article className="max-w-3xl">
@@ -46,20 +47,19 @@ export default function ArticlePage({
                         </a>
                     </p>
                 )}
-                {article.has_pdf && articleUrl && (
+                {(galleys.length > 0 || showProof) && articleUrl && (
                     <div className="mt-5 flex flex-wrap gap-2">
-                        {galleys.length ? (
-                            galleys.map((galley) => (
-                                <a
-                                    key={galley.id}
-                                    href={`${articleUrl}/galleys/${galley.id}`}
-                                    hrefLang={galley.locale}
-                                    className={buttonVariants({ variant: 'outline' })}
-                                >
-                                    {galley.label}
-                                </a>
-                            ))
-                        ) : (
+                        {galleys.map((galley) => (
+                            <a
+                                key={galley.id}
+                                href={`${articleUrl}/galleys/${galley.id}`}
+                                hrefLang={galley.locale}
+                                className={buttonVariants({ variant: 'outline' })}
+                            >
+                                {galley.label}
+                            </a>
+                        ))}
+                        {showProof && (
                             <a href={`${articleUrl}/pdf`} className={buttonVariants({ variant: 'outline' })}>
                                 Read PDF
                             </a>

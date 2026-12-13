@@ -11,7 +11,7 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - Journal websites with articles, issues, archives, search, announcements, CMS
   pages, navigation, branding, and structured article metadata
 - Submission, screening, peer review, revisions, editorial decisions,
-  copyediting, proof approval, versioned PDF galleys, correction drafts,
+  copyediting, proof approval, versioned galleys, correction drafts,
   scheduled releases, and public retraction notices
 - Administration for institutions, journals, issues, and journal memberships
 - Article DOI deposits through Crossref and DataCite, OAI-PMH harvesting, and
@@ -25,8 +25,8 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - PayPal Checkout and refunds for manuscript fees and prepaid subscriptions
 - Scheduled renewal reminders for individual online subscriptions
 
-Additional galley formats, automatic subscription billing, and the production
-data transfer remain part of the migration.
+Externally hosted galley links, automatic XML-to-HTML conversion, automatic
+subscription billing, and production data transfer remain part of the migration.
 
 ## Run locally
 
@@ -119,13 +119,27 @@ Append `/download` to an article export for an attachment, or POST
 `{"publication_ids": [42, 43]}` to `/api/pubmed/batch`. XML export requires a
 publication date and journal ISSN. [PubMed article DTD](https://www.ncbi.nlm.nih.gov/entrez/query/static/PubMed.dtd)
 
+## Publication galleys
+
+Editors can upload and approve local PDF, HTML, XHTML, XML, EPUB, and MOBI
+files from **Publication versions**. The limit is 20 MB per file, and new
+HTML, XHTML, and XML uploads use UTF-8. Approved files carry forward to
+correction drafts. Readers see the approved galleys on the current version
+when their access permits it.
+
+PDFs open inline, and standalone HTML and XHTML open with browser isolation.
+Embed styles and images in HTML when needed. The browser blocks scripts,
+forms, and external resources in these views. XML, EPUB, and MOBI galleys
+are offered as downloads. The canonical `/pdf` endpoint serves the primary
+approved PDF or the existing PDF proof.
+
 ## Usage reports
 
 Verified editors can open **Usage reports** from the editorial queue. Filter
 by date to see monthly journal activity, drill into an article, or export CSV.
-New counts are grouped by UTC day. They count successful article requests and
-PDF requests, including a PDF range request that starts at byte zero. Obvious
-crawler requests and prefetches are excluded. The app stores aggregate counts
+New counts are grouped by UTC day. They count successful article views and
+full-text galley requests, including range requests that start at byte zero.
+Obvious crawler requests and prefetches are excluded. The app stores aggregate counts
 without reader identifiers. Legacy imports use raw events where available and
 fall back to saved daily totals, including historical full-text formats.
 

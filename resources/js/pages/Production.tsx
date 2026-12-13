@@ -61,7 +61,7 @@ export default function Production({
             {manuscript.status === 'ready_for_publication' && (
                 <p className="mt-6 text-sm">
                     <Link href={`${path}/versions`} className="underline">
-                        Manage publication versions and PDFs
+                        Manage publication versions and galleys
                     </Link>
                 </p>
             )}

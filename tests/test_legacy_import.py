@@ -261,7 +261,8 @@ class LegacyImportTest(unittest.TestCase):
                     (74, 54, 'HTML', 'en', 'text/html', 'galleys/23/54/article.html', NULL, 1, 1, 0, NULL, NULL),
                     (75, 54, 'Remote PDF', 'en', 'application/pdf', '', 'https://journal.test/paper.pdf', 1, 2, 0, NULL, NULL),
                     (76, 55, 'Draft PDF', 'fil', 'application/pdf', 'galleys/23/55/draft.pdf', NULL, 0, 1,
-                        0, NULL, '2023-12-01 12:00:00');
+                        0, NULL, '2023-12-01 12:00:00'),
+                    (77, 54, 'XML', 'en', 'text/xml', 'galleys/23/54/article.xml', NULL, 1, 3, 0, NULL, NULL);
                 CREATE TABLE dois (
                     id INTEGER PRIMARY KEY, doiable_type TEXT, doiable_id INTEGER, doi TEXT,
                     prefix TEXT, suffix TEXT, status TEXT, registration_agency TEXT, registered_at TEXT
@@ -271,7 +272,11 @@ class LegacyImportTest(unittest.TestCase):
                         'datacite', '2023-12-01 12:00:00');
                 UPDATE manuscripts SET current_publication_id = 55;
             """)
-        files = {"galleys/23/53/article.pdf": b"%PDF-1.7\nOriginal", "galleys/23/54/article.html": b"<p>Article</p>"}
+        files = {
+            "galleys/23/53/article.pdf": b"%PDF-1.7\nOriginal",
+            "galleys/23/54/article.html": b"<p>Article</p>",
+            "galleys/23/54/article.xml": b"<article><body>Article</body></article>",
+        }
         for key, contents in files.items():
             upload = self.objects / key
             upload.parent.mkdir(parents=True, exist_ok=True)
@@ -280,7 +285,7 @@ class LegacyImportTest(unittest.TestCase):
         self.assertEqual(0, transfer.returncode, transfer.stderr)
         report = json.loads(transfer.stdout)
         self.assertEqual(3, report["imported_rows"]["publications"])
-        self.assertEqual(4, report["imported_rows"]["galleys"])
+        self.assertEqual(5, report["imported_rows"]["galleys"])
         self.assertEqual(1, report["imported_rows"]["dois"])
         self.assertEqual(0, report["publication_snapshots_created"])
         with closing(sqlite3.connect(self.output / "storage/app/database.sqlite")) as bundle:
@@ -304,10 +309,12 @@ class LegacyImportTest(unittest.TestCase):
                 (74, 54, "en", 1, None, 0, None, None),
                 (75, 54, "en", 1, "https://journal.test/paper.pdf", 0, None, None),
                 (76, 55, "fil", 0, None, 0, None, "2023-12-01T04:00:00+00:00"),
+                (77, 54, "en", 1, None, 0, None, None),
             ], bundle.execute("""
                 SELECT id, publication_id, locale, is_approved, remote_url, download_count, last_downloaded_at, deleted_at
                 FROM galleys ORDER BY id
             """).fetchall())
+            self.assertEqual(("text/xml",), bundle.execute("SELECT mime_type FROM galleys WHERE id = 77").fetchone())
         for key, contents in files.items():
             self.assertEqual(contents, (self.output / "storage/app/private" / key).read_bytes())
             self.assertFalse((self.output / "storage/app/public" / key).exists())

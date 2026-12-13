@@ -9,7 +9,14 @@ use super::{editorial, journals, publication_versions, publications};
 use crate::http::middleware::record_usage::Usage;
 use crate::models::User;
 
-const PDF: &str = "application/pdf";
+pub(super) const PDF: &str = "application/pdf";
+const HTML: &str = "text/html";
+const XHTML: &str = "application/xhtml+xml";
+const XML: &str = "application/xml";
+const EPUB: &str = "application/epub+zip";
+const MOBI: &str = "application/x-mobipocket-ebook";
+const FORMATS: [&str; 7] = [PDF, HTML, XHTML, XML, "text/xml", EPUB, MOBI];
+const HTML_POLICY: &str = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 #[derive(db::FromRow, Serialize)]
 pub(super) struct EditorGalley {
@@ -25,6 +32,7 @@ pub(super) struct ReaderGalley {
     id: i64,
     label: String,
     locale: String,
+    pub(super) mime_type: String,
 }
 
 #[laravel::input]
@@ -32,7 +40,7 @@ pub(super) struct ReaderGalley {
 pub struct Upload {
     #[validate(required, max_length(50))]
     label: String,
-    #[validate(required, mimes("pdf"), max_kilobytes(20480))]
+    #[validate(required, max_kilobytes(20480))]
     file: UploadedFile,
 }
 
@@ -44,6 +52,9 @@ pub async fn store(
     let journal = editorial::editing_journal(&user, form.request()).await?;
     let draft = publication_versions::galley_draft(journal.id, id, version);
     let locale = draft.value::<String>("language").await?.or_abort(404)?;
+    let Some(format) = upload_format(&form.file).await? else {
+        laravel::validation::invalid!(file => "Upload a PDF, UTF-8 HTML, XHTML or XML document, EPUB, or MOBI file.");
+    };
     let path = form.file.store(upload_directory(version)).disk("local").await?;
     let result = db::transaction(async |_| {
         publication_versions::lock_draft(journal.id, id, version).await?;
@@ -59,7 +70,7 @@ pub async fn store(
         db::table("galleys")
             .insert(values! {
                 publication_id: version, label: form.label.trim(), locale: locale, file_path: &path,
-                mime_type: PDF, file_size: i64::try_from(form.file.size())?, original_filename: filename,
+                mime_type: format, file_size: i64::try_from(form.file.size())?, original_filename: filename,
                 sequence: sequence, created_at: now, updated_at: now,
             })
             .await?;
@@ -82,12 +93,13 @@ pub async fn preview(
     let versions = publication_versions::versions(id)
         .filter(col("deleted_at").is_null())
         .filter(col("manuscript_id").is_in(publication_versions::publication_workspace(journal.id, id).select(["id"])));
-    let path = version_pdf(version, galley)
+    let (path, mime): (String, String) = version_file(version, galley)
         .filter(col("publication_id").is_in(versions.select(["id"])))
-        .value::<String>("file_path")
+        .select(["file_path", "mime_type"])
+        .first()
         .await?
         .or_abort(404)?;
-    serve(&path)
+    file_response(&path, &mime, false)
 }
 
 pub async fn approve(
@@ -98,7 +110,7 @@ pub async fn approve(
     let journal = editorial::editing_journal(&user, &request).await?;
     db::transaction(async |_| {
         publication_versions::lock_draft(journal.id, id, version).await?;
-        let galley = version_pdf(version, galley);
+        let galley = version_file(version, galley);
         galley.clone().exists().await?.then_some(()).or_abort(404)?;
         galley
             .filter(col("is_approved").eq(false))
@@ -118,7 +130,7 @@ pub async fn destroy(
     let journal = editorial::editing_journal(&user, &request).await?;
     let remove = db::transaction(async |_| {
         publication_versions::lock_draft(journal.id, id, version).await?;
-        let galley = version_pdf(version, galley);
+        let galley = version_file(version, galley);
         let path = galley.clone().value::<String>("file_path").await?.or_abort(404)?;
         let now = laravel::now().timestamp();
         galley.update(values! { deleted_at: now, updated_at: now }).await?;
@@ -136,8 +148,8 @@ pub async fn destroy(
     Ok(redirect!(publication_versions::index, id))
 }
 
-pub(super) async fn editor_pdfs(versions: Vec<i64>) -> laravel::Result<Vec<EditorGalley>> {
-    ordered(pdfs().filter(col("publication_id").is_in(versions)))
+pub(super) async fn editor_files(versions: Vec<i64>) -> laravel::Result<Vec<EditorGalley>> {
+    ordered(files().filter(col("publication_id").is_in(versions)))
         .select(["id", "publication_id", "label", "locale", "is_approved"])
         .get()
         .await
@@ -149,34 +161,34 @@ pub(super) async fn reader_galleys(
     version: i64,
     subscriber: bool,
 ) -> laravel::Result<Vec<ReaderGalley>> {
-    public_pdfs(journal, slug, subscriber)
+    public_files(journal, slug, subscriber)
         .filter(col("publication_id").eq(version))
-        .select(["id", "label", "locale"])
+        .select(["id", "label", "locale", "mime_type"])
         .get()
         .await
 }
 
-pub(super) fn public_pdfs(journal: i64, slug: &str, subscriber: bool) -> db::Builder {
+pub(super) fn public_files(journal: i64, slug: &str, subscriber: bool) -> db::Builder {
     let active = publications::readable_articles(journal, subscriber)
         .filter(col("slug").eq(slug))
         .select(["current_publication_id"]);
-    ordered(approved_pdfs().filter(col("publication_id").is_in(active)))
+    ordered(approved_files().filter(col("publication_id").is_in(active)))
 }
 
 pub async fn view(Params(id): Params<i64>, request: Request) -> laravel::Result<Response> {
-    linked_pdf(id, &request, false).await
+    linked_file(id, &request, false).await
 }
 
 pub async fn download(Params(id): Params<i64>, request: Request) -> laravel::Result<Response> {
-    linked_pdf(id, &request, true).await
+    linked_file(id, &request, true).await
 }
 
-async fn linked_pdf(id: i64, request: &Request, download: bool) -> laravel::Result<Response> {
+async fn linked_file(id: i64, request: &Request, download: bool) -> laravel::Result<Response> {
     let journal = journals::current(request).await?.or_abort(404)?;
     let subscriber = crate::subscriptions::can_read(journal.id, request).await?;
     let active = publications::readable_articles(journal.id, subscriber).select(["current_publication_id"]);
     public_response(
-        approved_pdfs().filter(col("publication_id").is_in(active)),
+        approved_files().filter(col("publication_id").is_in(active)),
         id,
         download,
     )
@@ -187,45 +199,71 @@ pub(super) async fn public_response(query: db::Builder, galley: i64, download: b
     let manuscript = db::table("publications")
         .filter(col("publications.id").eq(col("galleys.publication_id")))
         .select(["manuscript_id"]);
-    let (path, manuscript): (String, i64) = query
+    let (path, mime, manuscript): (String, String, i64) = query
         .filter(col("id").eq(galley))
-        .select(("file_path", manuscript.alias("manuscript_id")))
+        .select(("file_path", "mime_type", manuscript.alias("manuscript_id")))
         .first()
         .await?
         .or_abort(404)?;
-    Ok(Usage::Pdf {
+    Ok(Usage::FullText {
         manuscript,
         galley: Some(galley),
     }
-    .response(file_response(&path, download)?))
+    .response(file_response(&path, &mime, download)?))
 }
 
 pub(super) fn primary(column: &str) -> db::Builder {
-    ordered(approved_pdfs().filter(col("publication_id").eq(col("manuscripts.current_publication_id"))))
-        .select([column])
-        .limit(1)
+    ordered(
+        approved_files()
+            .filter(col("mime_type").eq(PDF) & col("publication_id").eq(col("manuscripts.current_publication_id"))),
+    )
+    .select([column])
+    .limit(1)
 }
 
 pub(super) fn serve(path: &str) -> laravel::Result<Response> {
-    file_response(path, false)
+    file_response(path, PDF, false)
 }
 
-fn file_response(path: &str, download: bool) -> laravel::Result<Response> {
-    let disk = storage::disk("local")?;
-    let file = if download {
-        disk.download(path)?
-    } else {
-        disk.response(path)?
+fn file_response(path: &str, mime: &str, download: bool) -> laravel::Result<Response> {
+    let filename = match mime {
+        PDF => "article.pdf",
+        HTML => "article.html",
+        XHTML => "article.xhtml",
+        EPUB => "article.epub",
+        MOBI => "article.mobi",
+        XML | "text/xml" => "article.xml",
+        _ => return Err(laravel::abort(404)),
     };
-    Ok(file
-        .name("article.pdf")
-        .content_type(PDF)
-        .with_header("cache-control", "private, no-store"))
+    let html = matches!(mime, HTML | XHTML);
+    let inline = !download && (mime == PDF || html);
+    let content_type = if html && inline {
+        "text/html; charset=utf-8"
+    } else {
+        mime
+    };
+    let disk = storage::disk("local")?;
+    let file = if inline {
+        disk.response(path)?
+    } else {
+        disk.download(path)?
+    };
+    let mut file = file
+        .name(filename)
+        .content_type(content_type)
+        .with_header("cache-control", "private, no-store")
+        .with_header("x-content-type-options", "nosniff");
+    if html {
+        file = file
+            .with_header("content-security-policy", HTML_POLICY)
+            .with_header("referrer-policy", "no-referrer");
+    }
+    Ok(file)
 }
 
 pub(super) async fn copy_approved(active: i64, draft: i64) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
-    let source = approved_pdfs()
+    let source = approved_files()
         .filter(col("publication_id").eq(active))
         .select([db::raw!("{draft}")])
         .add_select([
@@ -261,12 +299,12 @@ pub(super) async fn copy_approved(active: i64, draft: i64) -> laravel::Result<()
 }
 
 pub(super) async fn require_approved(version: i64) -> laravel::Result<()> {
-    if pdfs()
+    if files()
         .filter(col("publication_id").eq(version) & col("is_approved").eq(false))
         .exists()
         .await?
     {
-        laravel::validation::invalid!(galleys => "Approve or remove each pending PDF before publishing.");
+        laravel::validation::invalid!(galleys => "Approve or remove each pending galley before publishing.");
     }
     Ok(())
 }
@@ -275,18 +313,77 @@ fn ordered(query: db::Builder) -> db::Builder {
     query.order_by("sequence").order_by("id")
 }
 
-fn pdfs() -> db::Builder {
+fn files() -> db::Builder {
     db::table("galleys")
-        .filter(col("mime_type").eq(PDF) & col("remote_url").is_null())
+        .filter(col("mime_type").is_in(FORMATS) & col("remote_url").is_null())
         .filter(col("deleted_at").is_null() & col("file_path").ne(""))
 }
 
-fn approved_pdfs() -> db::Builder {
-    pdfs().filter(col("is_approved").eq(true))
+fn approved_files() -> db::Builder {
+    files().filter(col("is_approved").eq(true))
 }
 
-fn version_pdf(version: i64, galley: i64) -> db::Builder {
-    pdfs().filter(col("publication_id").eq(version) & col("id").eq(galley))
+fn version_file(version: i64, galley: i64) -> db::Builder {
+    files().filter(col("publication_id").eq(version) & col("id").eq(galley))
+}
+
+async fn upload_format(file: &UploadedFile) -> laravel::Result<Option<&'static str>> {
+    match file.content_type() {
+        Some(PDF) => return Ok(Some(PDF)),
+        Some(EPUB) => return Ok(Some(EPUB)),
+        Some(MOBI) => return Ok(Some(MOBI)),
+        _ => {}
+    }
+    let extension = file.client_extension().unwrap_or_default().to_ascii_lowercase();
+    if !matches!(extension.as_str(), "html" | "htm" | "xhtml" | "xml") {
+        return Ok(None);
+    }
+    let contents = file.bytes().await?;
+    let Ok(text) = std::str::from_utf8(&contents) else {
+        return Ok(None);
+    };
+    let text = text.trim_start_matches('\u{feff}');
+    let format = match extension.as_str() {
+        "html" | "htm" if text.trim_start().starts_with('<') && !text.contains('\0') => Some(HTML),
+        "xhtml" if xml_document(text, Some("html")) => Some(XHTML),
+        "xml" if xml_document(text, None) => Some(XML),
+        _ => None,
+    };
+    Ok(format)
+}
+
+fn xml_document(text: &str, expected_root: Option<&str>) -> bool {
+    use xmlparser::{ElementEnd, Token, Tokenizer};
+
+    let mut elements = Vec::new();
+    let mut root_seen = false;
+    for token in Tokenizer::from(text) {
+        match token {
+            Ok(Token::ElementStart { prefix, local, .. }) => {
+                if !root_seen && expected_root.is_some_and(|root| local.as_str() != root) {
+                    return false;
+                }
+                root_seen = true;
+                elements.push((prefix.as_str(), local.as_str()));
+            }
+            Ok(Token::ElementEnd {
+                end: ElementEnd::Close(prefix, local),
+                ..
+            }) => {
+                if elements.pop() != Some((prefix.as_str(), local.as_str())) {
+                    return false;
+                }
+            }
+            Ok(Token::ElementEnd {
+                end: ElementEnd::Empty, ..
+            }) => {
+                elements.pop();
+            }
+            Err(_) => return false,
+            _ => {}
+        }
+    }
+    root_seen && elements.is_empty()
 }
 
 fn upload_directory(version: i64) -> String {

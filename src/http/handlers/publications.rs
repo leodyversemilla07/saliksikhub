@@ -169,7 +169,7 @@ async fn render_article(
         article.has_pdf = false;
         article.summary.clear();
         article.keywords.clear();
-    } else if !galleys.is_empty() {
+    } else if galleys.iter().any(|galley| galley.mime_type == galleys::PDF) {
         article.has_pdf = true;
     } else if article.has_pdf {
         article.has_pdf = readable_articles(journal.id, subscriber)
@@ -310,7 +310,7 @@ async fn article_pdf(journal: i64, slug: String, request: &Request) -> laravel::
             .first()
             .await?
             .or_abort(404)?;
-    let usage = Usage::Pdf { manuscript, galley };
+    let usage = Usage::FullText { manuscript, galley };
     if let Some(path) = galley_path {
         return Ok(usage.response(galleys::serve(&path)?));
     }
@@ -335,7 +335,7 @@ pub async fn permanent_galley(Params((id, galley)): Params<(i64, i64)>, request:
 
 async fn article_galley(journal: i64, slug: &str, galley: i64, request: &Request) -> laravel::Result<Response> {
     let subscriber = subscriptions::can_read(journal, request).await?;
-    galleys::public_response(galleys::public_pdfs(journal, slug, subscriber), galley, false).await
+    galleys::public_response(galleys::public_files(journal, slug, subscriber), galley, false).await
 }
 
 async fn publication_location(id: i64) -> laravel::Result<(journals::Journal, String)> {

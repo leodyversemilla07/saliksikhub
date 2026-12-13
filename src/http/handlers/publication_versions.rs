@@ -96,7 +96,7 @@ pub async fn index(
         .for_page(page, 20)
         .get()
         .await?;
-    let galleys = galleys::editor_pdfs(entries.iter().map(|version| version.id).collect()).await?;
+    let galleys = galleys::editor_files(entries.iter().map(|version| version.id).collect()).await?;
     let retracted = is_retracted(id, current).await?;
     Ok(inertia::render(
         "PublicationVersions",

@@ -145,7 +145,7 @@ export default function PublicationVersions({
                                 {draft && <AccessForm url={versionUrl} version={version} />}
                                 {draft && pending && (
                                     <p className="text-sm text-muted-foreground">
-                                        Approve or remove pending PDFs before publishing.
+                                        Approve or remove pending galley files before publishing.
                                     </p>
                                 )}
                                 {scheduled && (
@@ -319,7 +319,7 @@ function RetractionForm({ url, current }: { url: string; current: boolean }) {
 function GalleyFiles({ url, files, draft }: { url: string; files: Galley[]; draft: boolean }) {
     return (
         <section className="grid gap-3 border-t pt-4">
-            <h3 className="font-medium">Publication PDFs</h3>
+            <h3 className="font-medium">Publication galleys</h3>
             {files.length > 0 && (
                 <ul className="divide-y">
                     {files.map((file) => {
@@ -347,7 +347,7 @@ function GalleyFiles({ url, files, draft }: { url: string; files: Galley[]; draf
                                                         size="sm"
                                                         disabled={processing}
                                                     >
-                                                        Approve PDF
+                                                        Approve file
                                                     </Button>
                                                 )}
                                             </Form>
@@ -355,7 +355,7 @@ function GalleyFiles({ url, files, draft }: { url: string; files: Galley[]; draf
                                         <Form action={fileUrl} method="delete" options={{ preserveScroll: true }}>
                                             {({ processing }) => (
                                                 <Button type="submit" variant="ghost" size="sm" disabled={processing}>
-                                                    Remove PDF
+                                                    Remove file
                                                 </Button>
                                             )}
                                         </Form>
@@ -379,22 +379,21 @@ function GalleyFiles({ url, files, draft }: { url: string; files: Galley[]; draf
                         <>
                             <AccountField
                                 name="label"
-                                label="PDF label"
+                                label="Galley label"
                                 required
                                 maxLength={50}
-                                defaultValue="PDF"
                                 error={errors.label}
                             />
                             <AccountField
                                 name="file"
-                                label="PDF file (up to 20 MB)"
+                                label="PDF, HTML, XHTML, XML, EPUB or MOBI (up to 20 MB)"
                                 type="file"
                                 required
-                                accept="application/pdf"
+                                accept=".pdf,.html,.htm,.xhtml,.xml,.epub,.mobi"
                                 error={errors.file}
                             />
                             <Button type="submit" variant="outline" className="w-fit" disabled={processing}>
-                                Upload PDF
+                                Upload galley
                             </Button>
                         </>
                     )}
