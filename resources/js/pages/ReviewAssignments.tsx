@@ -1,5 +1,7 @@
 import { Form } from '@inertiajs/react';
+import type { ReactNode } from 'react';
 import AccountField from '@/components/AccountField';
+import ReviewAssignmentControls, { type ReviewActivity } from '@/components/ReviewAssignmentControls';
 import ReviewFormAnswers, { type ReviewForm } from '@/components/ReviewFormAnswers';
 import { Badge } from '@/components/ui/badge';
 import { Button, buttonVariants } from '@/components/ui/button';
@@ -10,6 +12,7 @@ import { reviewModes, type ReviewMode } from '@/lib/review-modes';
 
 type AssignedReview = {
     id: number;
+    reviewer_id: number;
     name: string;
     status: string;
     review_round: number;
@@ -19,6 +22,7 @@ type AssignedReview = {
     response_due_date: string | null;
     due_date: string | null;
     extension_reason: string | null;
+    requested_due_date: string | null;
     form_answers: Record<string, string | null> | null;
 };
 
@@ -48,6 +52,7 @@ export default function ReviewAssignments({
     nextRound,
     reviewMode,
     reviewForms,
+    activity,
     canOpen,
     canAssign,
 }: {
@@ -61,6 +66,7 @@ export default function ReviewAssignments({
     nextRound: number;
     reviewMode: ReviewMode;
     reviewForms: { id: number; title: string }[];
+    activity: ReviewActivity[];
     canOpen: boolean;
     canAssign: boolean;
 }) {
@@ -208,7 +214,32 @@ export default function ReviewAssignments({
                                 <p className="text-sm text-muted-foreground">No reviewers assigned to this round.</p>
                             )}
                             {assignments.map((review) => (
-                                <ReviewerReport key={review.id} review={review} form={round.review_form} />
+                                <ReviewerReport
+                                    key={review.id}
+                                    review={review}
+                                    form={round.review_form}
+                                    controls={
+                                        <ReviewAssignmentControls
+                                            path={`${url}/reviews/${review.id}`}
+                                            canManage={
+                                                canAssign &&
+                                                activeRound === round.number &&
+                                                ['invited', 'accepted', 'in_progress'].includes(review.status)
+                                            }
+                                            status={review.status}
+                                            dueDate={review.due_date}
+                                            responseDue={review.response_due_date}
+                                            requestedDue={review.requested_due_date}
+                                            replacements={reviewers.filter(
+                                                (candidate) =>
+                                                    !assignments.some(
+                                                        (assigned) => assigned.reviewer_id === candidate.id,
+                                                    ),
+                                            )}
+                                            activity={activity.filter((event) => event.review_id === review.id)}
+                                        />
+                                    }
+                                />
                             ))}
                         </section>
                     );
@@ -294,7 +325,15 @@ function AssignReviewers({
     );
 }
 
-function ReviewerReport({ review, form }: { review: AssignedReview; form: ReviewForm | null }) {
+function ReviewerReport({
+    review,
+    form,
+    controls,
+}: {
+    review: AssignedReview;
+    form: ReviewForm | null;
+    controls: ReactNode;
+}) {
     return (
         <Card>
             <CardHeader>
@@ -313,35 +352,39 @@ function ReviewerReport({ review, form }: { review: AssignedReview; form: Review
                     )}
                 </div>
             </CardHeader>
-            {(review.status === 'completed' || review.extension_reason) && (
-                <CardContent className="space-y-4 text-sm">
-                    {review.extension_reason && (
-                        <p>
-                            <strong>Extension request </strong>
-                            {review.extension_reason}
+            <CardContent className="space-y-4 text-sm">
+                {controls}
+                {review.extension_reason && (
+                    <p>
+                        <strong>Extension request </strong>
+                        {review.requested_due_date && (
+                            <time dateTime={review.requested_due_date}>
+                                {review.requested_due_date.slice(0, 10)} ·{' '}
+                            </time>
+                        )}
+                        {review.extension_reason}
+                    </p>
+                )}
+                {review.status === 'completed' && (
+                    <>
+                        {form && <ReviewFormAnswers form={form} answers={review.form_answers} />}
+                        <p className="capitalize">
+                            <strong>Recommendation </strong>
+                            {review.recommendation?.replaceAll('_', ' ')}
                         </p>
-                    )}
-                    {review.status === 'completed' && (
-                        <>
-                            {form && <ReviewFormAnswers form={form} answers={review.form_answers} />}
-                            <p className="capitalize">
-                                <strong>Recommendation </strong>
-                                {review.recommendation?.replaceAll('_', ' ')}
-                            </p>
+                        <p className="whitespace-pre-wrap">
+                            <strong>Comments for the author </strong>
+                            {review.author_comments}
+                        </p>
+                        {review.confidential_comments && (
                             <p className="whitespace-pre-wrap">
-                                <strong>Comments for the author </strong>
-                                {review.author_comments}
+                                <strong>Confidential comments </strong>
+                                {review.confidential_comments}
                             </p>
-                            {review.confidential_comments && (
-                                <p className="whitespace-pre-wrap">
-                                    <strong>Confidential comments </strong>
-                                    {review.confidential_comments}
-                                </p>
-                            )}
-                        </>
-                    )}
-                </CardContent>
-            )}
+                        )}
+                    </>
+                )}
+            </CardContent>
         </Card>
     );
 }

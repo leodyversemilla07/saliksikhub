@@ -12,15 +12,15 @@ use crate::models::User;
 const PRIVATE_DISK: &str = "local";
 
 #[derive(db::FromRow, Serialize)]
-pub(super) struct Attachment {
+pub(in crate::http::handlers) struct Attachment {
     id: i64,
     message_id: i64,
     name: String,
 }
 
-pub(super) struct StoredFile {
-    path: String,
-    name: String,
+pub(in crate::http::handlers) struct StoredFile {
+    pub(in crate::http::handlers) path: String,
+    pub(in crate::http::handlers) name: String,
 }
 
 pub async fn show(
@@ -30,6 +30,13 @@ pub async fn show(
 ) -> laravel::Result<FileResponse> {
     let workspace = Workspace::load(&user, manuscript, &request).await?;
     let visible = workspace.discussions().filter(col("id").eq(thread)).select(["id"]);
+    download(visible, attachment).await
+}
+
+pub(in crate::http::handlers) async fn download(
+    visible: db::Builder,
+    attachment: i64,
+) -> laravel::Result<FileResponse> {
     let (path, name) = db::table("manuscript_discussion_attachments as a")
         .join(
             "manuscript_discussion_messages as m",
@@ -43,7 +50,7 @@ pub async fn show(
     Ok(storage::disk(PRIVATE_DISK)?.download(&path)?.name(&name))
 }
 
-pub(super) async fn list(messages: &[i64]) -> laravel::Result<Vec<Attachment>> {
+pub(in crate::http::handlers) async fn list(messages: &[i64]) -> laravel::Result<Vec<Attachment>> {
     if messages.is_empty() {
         return Ok(Vec::new());
     }
@@ -55,8 +62,8 @@ pub(super) async fn list(messages: &[i64]) -> laravel::Result<Vec<Attachment>> {
         .await
 }
 
-pub(super) async fn with_stored<T>(
-    manuscript: i64,
+pub(in crate::http::handlers) async fn with_stored<T>(
+    directory: &str,
     uploads: &[UploadedFile],
     action: impl AsyncFnOnce(&[StoredFile]) -> laravel::Result<T>,
 ) -> laravel::Result<T> {
@@ -64,11 +71,10 @@ pub(super) async fn with_stored<T>(
         return action(&[]).await;
     }
     let disk = storage::disk(PRIVATE_DISK)?;
-    let directory = format!("discussions/{manuscript}");
     let mut files = Vec::new();
     let result = async {
         for upload in uploads {
-            let path = upload.store(&directory).disk(PRIVATE_DISK).await?;
+            let path = upload.store(directory).disk(PRIVATE_DISK).await?;
             files.push(StoredFile {
                 path,
                 name: download_name(upload),
@@ -87,7 +93,7 @@ pub(super) async fn with_stored<T>(
     result
 }
 
-pub(super) async fn attach(message: i64, files: &[StoredFile]) -> laravel::Result<()> {
+pub(in crate::http::handlers) async fn attach(message: i64, files: &[StoredFile]) -> laravel::Result<()> {
     for file in files {
         db::table("manuscript_discussion_attachments")
             .insert(values! { message_id: message, path: &file.path, name: &file.name })

@@ -96,6 +96,11 @@ export default function Review({
                         <time dateTime={review.due_date}>Report due {review.due_date.slice(0, 10)} (UTC)</time>
                     )}
                 </div>
+                {(['invited', 'completed'].includes(review.status) || active) && (
+                    <Link href={`${path}/conversation`} className="mt-4 inline-block text-sm underline">
+                        Review discussion
+                    </Link>
+                )}
                 <h2 className="mb-3 mt-8 font-serif text-3xl">Abstract</h2>
                 <p className="whitespace-pre-wrap">{review.summary}</p>
                 {review.has_manuscript && (active || review.status === 'completed') && (
@@ -278,7 +283,9 @@ export default function Review({
                             {({ processing, errors }) => (
                                 <>
                                     <h2 className="font-serif text-3xl">Request an extension</h2>
-                                    {review.extension_requested && <p role="status">Extension requested.</p>}
+                                    {review.extension_requested && (
+                                        <p role="status">Extension request sent to the editor.</p>
+                                    )}
                                     <AccountField
                                         name="new_due_date"
                                         label="Requested due date"

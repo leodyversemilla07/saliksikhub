@@ -911,6 +911,190 @@ async fn reviewers_only_access_files_for_their_round_and_authors_can_submit_revi
 }
 
 #[laravel::test]
+async fn editors_can_replace_reviewers_without_sharing_their_conversations(app: Application) -> laravel::Result<()> {
+    use laravel::db::col;
+    use laravel::http::client::Attachment;
+    use laravel::storage;
+
+    let _disk = storage::fake("local")?;
+    let journal = journal("review-management").await?;
+    let editor = cms_editor(journal).await?;
+    let author = User::factory().create().await?;
+    let outgoing = User::factory().create().await?;
+    let incoming = User::factory().create().await?;
+    let completed = User::factory().create().await?;
+    db::table("journal_user")
+        .insert([
+            values! { journal_id: journal, user_id: outgoing.id, role: "reviewer" },
+            values! { journal_id: journal, user_id: incoming.id, role: "reviewer" },
+            values! { journal_id: journal, user_id: completed.id, role: "reviewer" },
+        ])
+        .await?;
+    db::table("journals")
+        .filter(col("id").eq(journal))
+        .update(values! { review_mode: "double_anonymous" })
+        .await?;
+    let manuscript = db::table("manuscripts").insert_get_id(values! {
+        journal_id: journal, user_id: author.id, title: "Test article", abstract: "Research abstract",
+        authors: "A. Santos", keywords: "testing", status: "under_review", manuscript_path: "manuscripts/author.pdf",
+    }, "id").await?;
+    let base = format!("/editor/manuscripts/{manuscript}");
+    let pin = "%PDF-1.4\nAnonymous round manuscript\n%%EOF";
+    app.post(format!("{base}/review-rounds"))
+        .acting_as(&editor)
+        .form([("review_round", "1")])
+        .attach("anonymized_manuscript", Attachment::from_data(pin, "Round.pdf"))
+        .await
+        .assert_redirect();
+    app.post(format!("{base}/assign-reviewers"))
+        .acting_as(&editor)
+        .json(json!({
+            "review_round":1,"reviewer_ids":[outgoing.id,completed.id],"due_date":"2099-10-10"
+        }))
+        .await
+        .assert_redirect();
+    let review: i64 = db::table("reviews")
+        .filter(col("reviewer_id").eq(outgoing.id))
+        .value("id")
+        .await?
+        .unwrap();
+    let finished: i64 = db::table("reviews")
+        .filter(col("reviewer_id").eq(completed.id))
+        .value("id")
+        .await?
+        .unwrap();
+    db::table("reviews")
+        .filter(col("id").eq(finished))
+        .update(values! { status:"completed", author_comments:"Preserved report" })
+        .await?;
+    let reviewer = format!("/reviewer/reviews/{review}");
+    let conversation = format!("{base}/reviews/{review}/conversation");
+    let actions = format!("{base}/reviews/{review}/actions");
+    app.post(format!("{base}/reviews/{finished}/actions"))
+        .acting_as(&editor)
+        .json(json!({"action":"cancel"}))
+        .await
+        .assert_status(409);
+    for _ in 0..2 {
+        app.post(&actions)
+            .acting_as(&editor)
+            .json(json!({"action":"remind"}))
+            .await
+            .assert_redirect();
+    }
+    app.assert_database_count("review_activity", 1).await;
+    app.post(format!("{reviewer}/accept"))
+        .acting_as(&outgoing)
+        .await
+        .assert_redirect();
+    app.post(format!("{reviewer}/request-extension"))
+        .acting_as(&outgoing)
+        .json(json!({"new_due_date":"2099-10-17","reason":"The study requires additional analysis time."}))
+        .await
+        .assert_redirect();
+    app.get(format!("{base}/reviews"))
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("reviews.0.due_date", "2099-10-10T23:59:59.999999Z")
+        .equals("reviews.0.requested_due_date", "2099-10-17T23:59:59.999999Z");
+    app.post(&actions)
+        .acting_as(&editor)
+        .json(json!({"action":"deadlines","due_date":"2099-10-17"}))
+        .await
+        .assert_redirect();
+
+    let private = "%PDF-1.4\nConfidential editor response\n%%EOF";
+    app.post(&conversation)
+        .acting_as(&editor)
+        .form([("body", "Please check the revised diagram.")])
+        .attach("attachments[]", Attachment::from_data(private, "Diagram.pdf"))
+        .await
+        .assert_redirect();
+    let file: i64 = db::table("manuscript_discussion_attachments")
+        .value("id")
+        .await?
+        .unwrap();
+    let messages = format!("{reviewer}/conversation");
+    let download = format!("{messages}/attachments/{file}");
+    app.get(&messages)
+        .acting_as(&outgoing)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("messages.0.name", "Editorial team");
+    assert_eq!(
+        app.get(&download).acting_as(&outgoing).await.assert_ok().text(),
+        private
+    );
+    app.get(&messages).acting_as(&incoming).await.assert_status(404);
+    app.get(format!("/author/manuscripts/{manuscript}/discussions"))
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("discussions", json!([]));
+    app.post(&messages)
+        .acting_as(&outgoing)
+        .form([("body", "I can check the diagram.")])
+        .await
+        .assert_redirect();
+    app.post(&actions)
+        .acting_as(&editor)
+        .json(json!({"action":"replace","replacement_id":completed.id,"due_date":"2099-10-20"}))
+        .await
+        .assert_invalid(&["replacement_id"]);
+    app.post(&actions)
+        .acting_as(&editor)
+        .json(json!({"action":"replace","replacement_id":incoming.id,"due_date":"2099-10-20"}))
+        .await
+        .assert_redirect();
+
+    app.get(&download).acting_as(&outgoing).await.assert_status(404);
+    app.get(format!("{reviewer}/download"))
+        .acting_as(&outgoing)
+        .await
+        .assert_status(404);
+    let replacement: i64 = db::table("reviews")
+        .filter(col("reviewer_id").eq(incoming.id))
+        .value("id")
+        .await?
+        .unwrap();
+    let next = format!("/reviewer/reviews/{replacement}");
+    app.post(format!("{next}/accept"))
+        .acting_as(&incoming)
+        .await
+        .assert_redirect();
+    assert_eq!(
+        app.get(format!("{next}/download"))
+            .acting_as(&incoming)
+            .await
+            .assert_ok()
+            .text(),
+        pin
+    );
+    app.get(format!("{next}/conversation"))
+        .acting_as(&incoming)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("messages", json!([]));
+    app.get(format!("{next}/conversation/attachments/{file}"))
+        .acting_as(&incoming)
+        .await
+        .assert_status(404);
+    app.assert_database_has(
+        "reviews",
+        json!({"id":finished,"status":"completed","author_comments":"Preserved report"}),
+    )
+    .await;
+    app.assert_database_has("review_activity", json!({"review_id":review,"action":"replace"}))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
 async fn review_forms_are_journal_scoped_and_rounds_keep_their_questions(app: Application) -> laravel::Result<()> {
     use laravel::db::col;
 
@@ -1399,9 +1583,15 @@ async fn accepted_manuscripts_need_the_authors_proof_approval_before_publication
     let author = User::factory().create().await?;
     let another = User::factory().create().await?;
     let editor = User::factory().create().await?;
+    let copyeditor = User::factory().create().await?;
     db::table("journal_user")
         .insert(values! {
             journal_id: journal, user_id: editor.id, role: "managing_editor",
+        })
+        .await?;
+    db::table("journal_user")
+        .insert(values! {
+            journal_id: journal, user_id: copyeditor.id, role: "language_editor",
         })
         .await?;
     let id = db::table("manuscripts")
@@ -1437,10 +1627,90 @@ async fn accepted_manuscripts_need_the_authors_proof_approval_before_publication
         .assert_ok()
         .assert_inertia()
         .equals("decision.decision_type", "accept");
-    app.post(format!("{edit}/start-copyediting"))
+    app.post(format!("{edit}/copyediting/assignee"))
         .acting_as(&editor)
+        .json(json!({"copyeditor_id": copyeditor.id}))
+        .await
+        .assert_redirect_to(format!("{edit}/copyediting"));
+    app.get(format!("{edit}/copyediting"))
+        .acting_as(&copyeditor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Copyediting")
+        .equals("assignee.id", copyeditor.id);
+    let stage = format!("{edit}/copyediting");
+    let author_discussions = format!("{author_url}/discussions");
+    app.post(&author_discussions)
+        .acting_as(&author)
+        .form([
+            ("stage", "copyediting"),
+            ("audience", "shared"),
+            ("subject", "Author query"),
+            ("body", "Please verify the terminology."),
+        ])
+        .await
+        .assert_redirect();
+    let query: i64 = db::table("manuscript_discussions").value("id").await?.unwrap();
+    app.post(format!("{edit}/discussions/{query}/replies"))
+        .acting_as(&copyeditor)
+        .form([("body", "The terminology has been checked.")])
+        .await
+        .assert_redirect();
+    app.get(format!("{author_discussions}/{query}"))
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("messages.1.body", "The terminology has been checked.");
+    let copyedited = "%PDF-1.4\nCopyedited manuscript\n%%EOF";
+    app.post(format!("{stage}/files"))
+        .acting_as(&copyeditor)
+        .form([("is_final", "0")])
+        .attach("file", Attachment::from_data(copyedited, "draft.pdf"))
+        .await
+        .assert_redirect();
+    let draft: i64 = db::table("copyediting_files").value("id").await?.unwrap();
+    app.post(format!("{stage}/handoff"))
+        .acting_as(&copyeditor)
+        .json(json!({"file_id":draft}))
+        .await
+        .assert_invalid(&["file_id"]);
+    app.post(format!("{edit}/upload-finalized"))
+        .acting_as(&editor)
+        .attach("manuscript_file", Attachment::from_data("%PDF-1.4\n%%EOF", "proof.pdf"))
+        .await
+        .assert_status(409);
+    app.post(format!("{stage}/files"))
+        .acting_as(&copyeditor)
+        .form([("is_final", "1")])
+        .attach("file", Attachment::from_data(copyedited, "final.pdf"))
+        .await
+        .assert_redirect();
+    let final_file: i64 = db::table("copyediting_files")
+        .filter(db::col("is_final").eq(true))
+        .value("id")
+        .await?
+        .unwrap();
+    app.post(format!("{stage}/handoff"))
+        .acting_as(&copyeditor)
+        .json(json!({"file_id":final_file}))
         .await
         .assert_redirect_to(format!("{edit}/prepare-publication"));
+    app.get(format!("{edit}/prepare-publication"))
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("finalCopyedited.id", final_file);
+    assert_eq!(
+        app.get(format!("{stage}/files/{final_file}"))
+            .acting_as(&editor)
+            .await
+            .assert_ok()
+            .text(),
+        copyedited
+    );
     app.post(format!("{edit}/upload-finalized"))
         .acting_as(&editor)
         .attach(
@@ -1463,8 +1733,43 @@ async fn accepted_manuscripts_need_the_authors_proof_approval_before_publication
         .form(publication)
         .await
         .assert_status(409);
+    app.post(format!("{author_url}/proof-corrections"))
+        .acting_as(&author)
+        .json(json!({"proof_version":1,"comments":"Correct the caption on the first page."}))
+        .await
+        .assert_redirect();
+    app.post(format!("{edit}/prepare-publication"))
+        .acting_as(&editor)
+        .form(publication)
+        .await
+        .assert_status(409);
+    app.get(format!("{edit}/prepare-publication"))
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("corrections.0.comments", "Correct the caption on the first page.");
+    let revised = "%PDF-1.4\nCorrected caption\n%%EOF";
+    app.post(format!("{edit}/upload-finalized"))
+        .acting_as(&editor)
+        .attach("manuscript_file", Attachment::from_data(revised, "revised.pdf"))
+        .await
+        .assert_redirect();
     app.post(format!("{author_url}/approve"))
         .acting_as(&author)
+        .json(json!({"proof_version":1}))
+        .await
+        .assert_invalid(&["proof_version"]);
+    assert_eq!(
+        app.get(format!("{author_url}/proof"))
+            .acting_as(&author)
+            .await
+            .assert_ok()
+            .text(),
+        revised
+    );
+    app.post(format!("{author_url}/approve"))
+        .acting_as(&author)
+        .json(json!({"proof_version":2}))
         .await
         .assert_redirect_to(&author_url);
     let versions = format!("{edit}/versions");
@@ -1796,6 +2101,291 @@ async fn first_release_can_use_an_imported_draft_without_opening_restricted_acce
         .equals("article.has_pdf", false);
     app.get("/manuscripts/approved-article/pdf").await.assert_status(404);
     app.get(&public).await.assert_status(404);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_submission_reaches_its_issue_and_indexes_on_the_scheduled_release_date(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::http::handlers::publication_versions::lifecycle::release_due;
+    use laravel::db::col;
+    use laravel::http::client::Attachment;
+    use laravel::storage;
+    use laravel::time::Timestamp;
+
+    let _disk = storage::fake("local")?;
+    app.travel_to("2026-12-12T12:00:00Z".parse::<Timestamp>()?);
+    let journal = journal("coastal-research").await?;
+    let editor = cms_editor(journal).await?;
+    let author = User::factory().create().await?;
+    let reviewer = User::factory().create().await?;
+    let copyeditor = User::factory().create().await?;
+    db::table("journal_user")
+        .insert([
+            values! { journal_id: journal, user_id: reviewer.id, role: "reviewer" },
+            values! { journal_id: journal, user_id: copyeditor.id, role: "language_editor" },
+        ])
+        .await?;
+
+    let title = "Coastal resilience across island communities";
+    let summary = "The study compares how island communities use tide gauges and local observations to plan evacuation routes and improve flood preparedness.";
+    app.post("/author/manuscripts")
+        .acting_as(&author)
+        .form([
+            ("title", title),
+            ("authors", "Ana Santos"),
+            ("abstract_text", summary),
+            ("keywords", "coastal resilience"),
+        ])
+        .attach("manuscript", Attachment::from_path("tests/fixtures/manuscript.docx"))
+        .await
+        .assert_redirect();
+    let (manuscript, slug): (i64, String) = db::table("manuscripts")
+        .filter(col("user_id").eq(author.id))
+        .select(["id", "slug"])
+        .first()
+        .await?
+        .unwrap();
+    let workspace = format!("/editor/manuscripts/{manuscript}");
+    app.post(format!("{workspace}/initial-screening"))
+        .acting_as(&editor)
+        .form([
+            ("plagiarism_score", "9"),
+            ("grammar_score", "93"),
+            ("scope_assessment", "The article fits the journal scope."),
+            ("initial_screening_notes", "The submission is ready for peer review."),
+        ])
+        .await
+        .assert_redirect_to(&workspace);
+    app.post(format!("{workspace}/review-rounds"))
+        .acting_as(&editor)
+        .form([("review_round", "1")])
+        .await
+        .assert_redirect();
+    app.post(format!("{workspace}/assign-reviewers"))
+        .acting_as(&editor)
+        .json(json!({"reviewer_ids": [reviewer.id], "review_round": 1, "due_date": "2026-12-18"}))
+        .await
+        .assert_redirect();
+    let review: i64 = db::table("reviews")
+        .filter(col("manuscript_id").eq(manuscript))
+        .value("id")
+        .await?
+        .unwrap();
+    let reviewer_url = format!("/reviewer/reviews/{review}");
+    app.post(format!("{reviewer_url}/accept"))
+        .acting_as(&reviewer)
+        .await
+        .assert_redirect();
+    app.get(format!("{reviewer_url}/download"))
+        .acting_as(&reviewer)
+        .await
+        .assert_ok()
+        .assert_download("manuscript.docx");
+    app.post(format!("{reviewer_url}/submit")).acting_as(&reviewer).json(json!({
+        "recommendation": "accept",
+        "author_comments": "The study explains how the data were collected and analyzed. The results and limitations are described clearly and support publication.",
+        "quality_rating": 8, "originality_rating": 8, "methodology_rating": 9, "significance_rating": 8,
+    })).await.assert_redirect_to("/reviewer/reviews/history");
+    app.post(format!("{workspace}/decision"))
+        .acting_as(&editor)
+        .form([("decision", "accept"), ("comments", "Accepted after peer review.")])
+        .await
+        .assert_redirect();
+
+    let copyediting = format!("{workspace}/copyediting");
+    let production = format!("{workspace}/prepare-publication");
+    app.post(format!("{copyediting}/assignee"))
+        .acting_as(&editor)
+        .json(json!({"copyeditor_id": copyeditor.id}))
+        .await
+        .assert_redirect_to(&copyediting);
+    let copyedited_pdf = "%PDF-1.7
+Copyedited text
+%%EOF";
+    app.post(format!("{copyediting}/files"))
+        .acting_as(&copyeditor)
+        .form([("is_final", "1")])
+        .attach("file", Attachment::from_data(copyedited_pdf, "Copyedited.pdf"))
+        .await
+        .assert_redirect();
+    let file: i64 = db::table("copyediting_files")
+        .filter(col("manuscript_id").eq(manuscript))
+        .value("id")
+        .await?
+        .unwrap();
+    app.post(format!("{copyediting}/handoff"))
+        .acting_as(&copyeditor)
+        .json(json!({"file_id": file}))
+        .await
+        .assert_redirect_to(&production);
+    let approved_pdf = "%PDF-1.7
+Approved reader proof
+%%EOF";
+    app.post(format!("{workspace}/upload-finalized"))
+        .acting_as(&editor)
+        .attach(
+            "manuscript_file",
+            Attachment::from_data(approved_pdf, "Publication proof.pdf"),
+        )
+        .await
+        .assert_redirect();
+    app.post(format!("/author/manuscripts/{manuscript}/approve"))
+        .acting_as(&author)
+        .json(json!({"proof_version": 1}))
+        .await
+        .assert_redirect();
+
+    let issue_title = "Island Research Issue";
+    let release_date = "2026-12-13";
+    app.post("/editor/issues")
+        .acting_as(&editor)
+        .form([
+            ("volume_number", "4"),
+            ("issue_number", "2"),
+            ("issue_title", issue_title),
+            ("status", "published"),
+            ("publication_date", release_date),
+        ])
+        .await
+        .assert_redirect();
+    let (issue, issue_slug): (i64, String) = db::table("issues")
+        .filter(col("journal_id").eq(journal))
+        .select(["id", "slug"])
+        .first()
+        .await?
+        .unwrap();
+    app.post(format!("/editor/issues/{issue}/assign-manuscripts"))
+        .acting_as(&editor)
+        .json(json!({"manuscript_ids": [manuscript]}))
+        .await
+        .assert_redirect();
+    let versions = format!("{workspace}/versions");
+    app.post(format!("{versions}/initial"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    let publication: i64 = db::table("publications")
+        .filter(col("manuscript_id").eq(manuscript))
+        .value("id")
+        .await?
+        .unwrap();
+    let galleys = format!("{versions}/{publication}/galleys");
+    app.post(&galleys)
+        .acting_as(&editor)
+        .form([("label", "Reader PDF")])
+        .attach("file", Attachment::from_data(approved_pdf, "Reader PDF.pdf"))
+        .await
+        .assert_redirect_to(&versions);
+    let galley: i64 = db::table("galleys")
+        .filter(col("publication_id").eq(publication))
+        .value("id")
+        .await?
+        .unwrap();
+    app.post(format!("{galleys}/{galley}/approve"))
+        .acting_as(&editor)
+        .await
+        .assert_redirect_to(&versions);
+    let doi = "10.1234/coastal-resilience";
+    app.post(&production)
+        .acting_as(&editor)
+        .form([
+            ("doi", doi),
+            ("volume", "4"),
+            ("issue", "2"),
+            ("page_range", "11–19"),
+            ("publication_date", release_date),
+        ])
+        .await
+        .assert_redirect_to(&production);
+    app.get(&production)
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("scheduled", release_date);
+    let article = format!("/manuscripts/{slug}");
+    let pdf = format!("{article}/pdf");
+    let public_galley = format!("{article}/galleys/{galley}");
+    let issue_url = format!("/issues/{issue_slug}");
+    let search = "/search?q=Coastal+resilience";
+    let harvest = "/api/oai?verb=ListRecords&metadataPrefix=oai_dc";
+    let jats = format!("/api/jats/publications/{publication}");
+    let jats_issue = format!("/api/jats/issue/{issue}");
+
+    app.travel_to("2026-12-12T23:59:59Z".parse::<Timestamp>()?);
+    release_due().await?;
+    app.get(&article).await.assert_status(404);
+    app.get(&pdf).await.assert_status(404);
+    app.get(&public_galley).await.assert_status(404);
+    app.get(&jats).await.assert_status(404);
+    app.get(&jats_issue).await.assert_status(404);
+    app.get(&issue_url).await.assert_status(404);
+    app.get("/current").await.assert_inertia().equals("issue", json!(null));
+    app.get("/archives").await.assert_inertia().equals("issues", json!([]));
+    app.get(search).await.assert_inertia().equals("articles", json!([]));
+    app.get(harvest).await.assert_ok().assert_dont_see(doi);
+    app.get("/sitemap.xml")
+        .await
+        .assert_ok()
+        .assert_dont_see(&issue_url)
+        .assert_dont_see(&article);
+
+    app.travel_to("2026-12-13T00:00:00Z".parse::<Timestamp>()?);
+    release_due().await?;
+    release_due().await?;
+    app.get("/current")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("issue.issue_title", issue_title);
+    app.get(&issue_url)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("articles.0.slug", &slug);
+    app.get("/archives")
+        .await
+        .assert_inertia()
+        .equals("issues.0.slug", &issue_slug);
+    app.get(search).await.assert_inertia().equals("articles.0.slug", &slug);
+    let article_page = app.get(&article).await;
+    article_page
+        .assert_ok()
+        .assert_inertia()
+        .equals("article.has_pdf", true)
+        .equals("version", "1.0");
+    article_page
+        .assert_head()
+        .meta("citation_doi", doi)
+        .meta("citation_author", "Ana Santos")
+        .meta("citation_publication_date", "2026/12/13")
+        .schema("ScholarlyArticle");
+    assert_eq!(app.get(&pdf).await.assert_ok().text(), approved_pdf);
+    assert_eq!(app.get(&public_galley).await.assert_ok().text(), approved_pdf);
+    app.get("/sitemap.xml")
+        .await
+        .assert_ok()
+        .assert_see(&issue_url)
+        .assert_see(&article);
+    app.get(harvest)
+        .await
+        .assert_ok()
+        .assert_see_html(&format!("<dc:title>{title}</dc:title>"))
+        .assert_see(doi);
+    app.get(&jats)
+        .await
+        .assert_ok()
+        .assert_see_html(&format!("<article-id pub-id-type=\"doi\">{doi}</article-id>"))
+        .assert_see_html("<volume>4</volume>")
+        .assert_see_html("<issue>2</issue>");
+    app.get(&jats_issue).await.assert_ok().assert_json_path("count", 1);
+    app.assert_database_count("publications", 1).await;
+    app.assert_database_has(
+        "manuscripts",
+        json!({"id": manuscript, "status": "published", "issue_id": issue}),
+    )
+    .await;
     Ok(())
 }
 

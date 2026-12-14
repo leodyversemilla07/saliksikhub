@@ -260,6 +260,16 @@ fn action_url(data: &Value) -> Option<String> {
                 .iter()
                 .any(|prefix| url.strip_prefix(prefix).is_some_and(|id| id.parse::<u64>().is_ok()));
             standard
+                || (data["type"].as_str() == Some("copyediting_assigned")
+                    && url
+                        .strip_prefix("/editor/manuscripts/")
+                        .and_then(|path| path.strip_suffix("/copyediting"))
+                        .is_some_and(|id| id.parse::<u64>().is_ok()))
+                || (data["type"].as_str() == Some("review_discussion")
+                    && url
+                        .strip_prefix("/reviewer/reviews/")
+                        .and_then(|path| path.strip_suffix("/conversation"))
+                        .is_some_and(|id| id.parse::<u64>().is_ok()))
                 || (data["type"].as_str() == Some("stage_discussion")
                     && ["/author/manuscripts/", "/editor/manuscripts/"].iter().any(|prefix| {
                         url.strip_prefix(prefix)

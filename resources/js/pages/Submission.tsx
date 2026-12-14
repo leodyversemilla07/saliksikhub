@@ -62,7 +62,9 @@ export default function Submission({
                 >
                     Stage discussions
                 </Link>
-                {['awaiting_author_approval', 'ready_for_publication', 'published'].includes(submission.status) && (
+                {['awaiting_author_approval', 'proof_changes_requested', 'ready_for_publication', 'published'].includes(
+                    submission.status,
+                ) && (
                     <Link
                         href={`/author/manuscripts/${submission.id}/approve`}
                         className={buttonVariants({ variant: 'outline', className: 'ml-3' })}

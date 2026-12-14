@@ -5,7 +5,7 @@ import EditorialWorkspace from '@/layouts/EditorialWorkspace';
 import type { Journal } from '@/layouts/JournalLayout';
 
 const reviewAction = { label: 'Open peer review', suffix: '/reviews' };
-const copyeditingAction = { label: 'Open copyediting', suffix: '/prepare-publication' };
+const copyeditingAction = { label: 'Open copyediting', suffix: '/copyediting' };
 const submissionActions = new Map([
     ['under_review', reviewAction],
     ['awaiting_reviewer_selection', reviewAction],
@@ -14,6 +14,8 @@ const submissionActions = new Map([
     ['revision_submitted', { label: 'Review author revision', suffix: '/reviews' }],
     ['accepted', copyeditingAction],
     ['in_copyediting', copyeditingAction],
+    ['in_production', { label: 'Open production', suffix: '/prepare-publication' }],
+    ['proof_changes_requested', { label: 'Open production', suffix: '/prepare-publication' }],
     ['ready_for_publication', { label: 'Prepare publication', suffix: '/prepare-publication' }],
 ]);
 

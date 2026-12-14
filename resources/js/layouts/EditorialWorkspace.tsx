@@ -1,5 +1,14 @@
 import { Head, Link } from '@inertiajs/react';
-import { ArrowLeft, BookOpen, Files, FileText, ListChecks, MessageCircle, MessagesSquare } from 'lucide-react';
+import {
+    ArrowLeft,
+    BookOpen,
+    Files,
+    FileText,
+    ListChecks,
+    PencilLine,
+    MessageCircle,
+    MessagesSquare,
+} from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Badge } from '@/components/ui/badge';
 import type { Journal } from '@/layouts/JournalLayout';
@@ -7,15 +16,16 @@ import { cn } from '@/lib/utils';
 
 export type EditorialSubmission = { id: number; title: string; status: string };
 
-type Section = 'submission' | 'review' | 'decisions' | 'production' | 'publication' | 'discussions';
+type Section = 'submission' | 'review' | 'decisions' | 'copyediting' | 'production' | 'publication' | 'discussions';
 
 const productionStatuses = [
-    'accepted',
-    'in_copyediting',
+    'in_production',
+    'proof_changes_requested',
     'awaiting_author_approval',
     'ready_for_publication',
     'published',
 ];
+const copyeditingStatuses = ['accepted', 'in_copyediting', ...productionStatuses];
 const publicationStatuses = ['ready_for_publication', 'published', 'published_online_first'];
 
 export default function EditorialWorkspace({
@@ -37,8 +47,14 @@ export default function EditorialWorkspace({
         { key: 'review', name: 'Peer review', icon: MessagesSquare, href: `${base}/reviews` },
         { key: 'decisions', name: 'Decisions', icon: ListChecks, href: `${base}/decisions` },
         {
+            key: 'copyediting',
+            name: 'Copyediting',
+            icon: PencilLine,
+            href: copyeditingStatuses.includes(manuscript.status) ? `${base}/copyediting` : null,
+        },
+        {
             key: 'production',
-            name: 'Copyediting and production',
+            name: 'Production',
             icon: Files,
             href:
                 productionStatuses.includes(manuscript.status) || section === 'production'

@@ -7,7 +7,7 @@ use laravel::time::civil::Date;
 use serde::Serialize;
 
 use super::publication_versions::lifecycle;
-use super::{editorial, journals, metadata, notifications, submissions};
+use super::{copyediting, editorial, journals, metadata, notifications, submissions};
 use crate::models::User;
 
 #[laravel::input]
@@ -36,6 +36,29 @@ struct Proof {
     id: i64,
     title: String,
     status: String,
+    proof_version: i32,
+}
+
+#[derive(db::FromRow, Serialize)]
+struct Correction {
+    proof_version: i32,
+    comments: String,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct Approval {
+    #[validate(min_value(0))]
+    proof_version: Option<i32>,
+}
+
+#[laravel::input]
+#[validate(authenticated)]
+pub struct RequestCorrection {
+    #[validate(min_value(0))]
+    proof_version: i32,
+    #[validate(required, max_length(6000))]
+    comments: String,
 }
 
 pub async fn show(user: Authenticated<User>, Params(id): Params<i64>, request: Request) -> laravel::Result<Page> {
@@ -46,9 +69,19 @@ pub async fn show(user: Authenticated<User>, Params(id): Params<i64>, request: R
         .value::<i64>("current_publication_id")
         .await?;
     let scheduled = lifecycle::first_release_date(id, current).await?;
+    let final_copyedited = copyediting::handed_off(id).await?;
+    let corrections: Vec<Correction> = db::table("proof_correction_requests")
+        .filter(col("manuscript_id").eq(id))
+        .select(["proof_version", "comments"])
+        .order_by(col("proof_version").desc())
+        .get()
+        .await?;
     Ok(inertia::render(
         "Production",
-        props! { journal => journal, manuscript => manuscript, scheduled => scheduled, today => laravel::now().date() },
+        props! {
+            journal => journal, manuscript => manuscript, scheduled => scheduled, today => laravel::now().date(),
+            finalCopyedited => final_copyedited, corrections => corrections,
+        },
     ))
 }
 
@@ -75,7 +108,7 @@ pub async fn start_copyediting(
         .await
     })
     .await?;
-    Ok(editor_redirect(id))
+    Ok(Redirect::to(format!("/editor/manuscripts/{id}/copyediting")))
 }
 
 pub async fn upload(
@@ -85,7 +118,7 @@ pub async fn upload(
 ) -> laravel::Result<Redirect> {
     let journal = editorial::editing_journal(&user, form.request()).await?;
     editorial::manuscript(journal.id, id).await?;
-    let manuscript = target(journal.id, id).filter(col("status").eq("in_copyediting"));
+    let manuscript = target(journal.id, id).filter(col("status").is_in(["in_production", "proof_changes_requested"]));
     if !manuscript.exists().await? {
         return Err(laravel::abort(409));
     }
@@ -95,13 +128,23 @@ pub async fn upload(
         .await?;
     let now = laravel::now().timestamp();
     let result = db::transaction(async |_| {
-        let changed = manuscript.update(values! {
-            final_pdf_path: &path, final_manuscript_uploaded_at: now, status: "awaiting_author_approval", updated_at: now,
-        }).await?;
+        let changed = manuscript
+            .update(values! {
+                final_pdf_path: &path, final_manuscript_uploaded_at: now, status: "awaiting_author_approval",
+                proof_version: col("proof_version") + 1, author_approval_date: None::<Date>, updated_at: now,
+            })
+            .await?;
         require_transition(changed)?;
-        notifications::to_author(journal.id, id, "proof_ready", "Proof ready for approval",
-            "Your publication proof is ready for").await
-    }).await;
+        notifications::to_author(
+            journal.id,
+            id,
+            "proof_ready",
+            "Proof ready for approval",
+            "Your publication proof is ready for",
+        )
+        .await
+    })
+    .await;
     if let Err(error) = result {
         if let Err(cleanup_error) = storage::delete(&path).await {
             tracing::error!(?cleanup_error, "failed to remove an unrecorded final manuscript");
@@ -120,7 +163,7 @@ pub async fn author_proof(
     let journal = journals::current(&request).await?.or_abort(404)?;
     let manuscript: Proof = submissions::owned(journal.id, user.id)
         .filter(col("id").eq(id) & col("final_pdf_path").is_not_null())
-        .select(["id", "title", "status"])
+        .select(["id", "title", "status", "proof_version"])
         .first()
         .await?
         .or_abort(404)?;
@@ -150,18 +193,22 @@ pub async fn download_proof(
 pub async fn approve(
     user: Authenticated<User>,
     Params(id): Params<i64>,
-    request: Request,
+    form: laravel::validation::ValidRequest<Approval>,
 ) -> laravel::Result<Redirect> {
     submissions::require_author(&user)?;
-    let journal = journals::current(&request).await?.or_abort(404)?;
+    let journal = journals::current(form.request()).await?.or_abort(404)?;
     let target = submissions::owned(journal.id, user.id).filter(col("id").eq(id));
     if !target.exists().await? {
         return Err(laravel::abort(404));
     }
     let now = laravel::now();
     db::transaction(async |_| {
+        let version: i32 = target.clone().lock_for_update().value("proof_version").await?.or_abort(404)?;
+        if form.proof_version.map_or(version > 1, |submitted| submitted != version) {
+            laravel::validation::invalid!(proof_version => "Open the latest proof before approving it.");
+        }
         let changed = target
-        .filter(col("status").eq("awaiting_author_approval") & col("final_pdf_path").is_not_null())
+            .filter(col("status").eq("awaiting_author_approval") & col("final_pdf_path").is_not_null() & col("proof_version").eq(version))
         .update(
             values! { status: "ready_for_publication", author_approval_date: now.date(), updated_at: now.timestamp() },
         )
@@ -179,6 +226,35 @@ pub async fn approve(
     })
     .await?;
     Ok(Redirect::to(format!("/author/manuscripts/{id}")))
+}
+
+pub async fn request_corrections(
+    user: Authenticated<User>,
+    Params(id): Params<i64>,
+    form: laravel::validation::ValidRequest<RequestCorrection>,
+) -> laravel::Result<Redirect> {
+    submissions::require_author(&user)?;
+    let journal = journals::current(form.request()).await?.or_abort(404)?;
+    db::transaction_with_attempts(3, async |_| {
+        let manuscript = submissions::owned(journal.id, user.id).filter(col("id").eq(id));
+        let (status, version, proof): (String, i32, Option<String>) = manuscript.clone()
+            .select(["status", "proof_version", "final_pdf_path"]).lock_for_update().first().await?.or_abort(404)?;
+        if status != "awaiting_author_approval" {
+            return Err(laravel::abort(409));
+        }
+        if version != form.proof_version {
+            laravel::validation::invalid!(proof_version => "Open the latest proof before requesting changes.");
+        }
+        let proof = proof.or_abort(409)?;
+        let now = laravel::now().timestamp();
+        db::table("proof_correction_requests").insert(values! {
+            manuscript_id: id, proof_version: version, proof_path: proof, comments: &form.comments, created_at: now, updated_at: now,
+        }).await?;
+        manuscript.update(values! { status: "proof_changes_requested", updated_at: now }).await?;
+        notifications::to_editors(journal.id, id, user.id, "proof_corrections",
+            "Proof corrections requested", "The author requested proof corrections for").await
+    }).await?;
+    Ok(Redirect::to(format!("/author/manuscripts/{id}/approve")))
 }
 
 pub async fn publish(

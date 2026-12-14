@@ -10,11 +10,15 @@ export default function Production({
     manuscript,
     scheduled,
     today,
+    finalCopyedited,
+    corrections,
 }: {
     journal: Journal;
     manuscript: EditorialSubmission;
     scheduled: string | null;
     today: string;
+    finalCopyedited: { id: number; name: string } | null;
+    corrections: { proof_version: number; comments: string }[];
 }) {
     const path = `/editor/manuscripts/${manuscript.id}`;
     const [publicationDate, setPublicationDate] = useState('');
@@ -25,29 +29,46 @@ export default function Production({
             section="production"
             title="Publication preparation"
         >
-            {manuscript.status === 'accepted' && (
-                <Form action={`${path}/start-copyediting`} method="post" className="mt-8">
-                    {({ processing }) => (
-                        <Button type="submit" disabled={processing}>
-                            Start copyediting
-                        </Button>
-                    )}
-                </Form>
+            {finalCopyedited && (
+                <p className="text-sm">
+                    Copyedited file ·{' '}
+                    <a className="underline" href={`${path}/copyediting/files/${finalCopyedited.id}`}>
+                        {finalCopyedited.name}
+                    </a>
+                </p>
             )}
-            {manuscript.status === 'in_copyediting' && (
+            {corrections.length > 0 && (
+                <section className="my-5 grid gap-3 rounded-lg border p-4">
+                    <h3 className="font-semibold">Author proof corrections</h3>
+                    {corrections.map((item) => (
+                        <div key={item.proof_version}>
+                            <p className="text-sm font-medium">Proof {Math.max(1, item.proof_version)}</p>
+                            <p className="whitespace-pre-wrap text-sm">{item.comments}</p>
+                        </div>
+                    ))}
+                </section>
+            )}
+            {['accepted', 'in_copyediting'].includes(manuscript.status) && (
+                <Link href={`${path}/copyediting`} className="text-sm underline">
+                    Open copyediting
+                </Link>
+            )}
+            {['in_production', 'proof_changes_requested'].includes(manuscript.status) && (
                 <Form action={`${path}/upload-finalized`} method="post" className="mt-8 grid max-w-xl gap-5">
                     {({ errors, processing }) => (
                         <>
                             <AccountField
                                 name="manuscript_file"
-                                label="Finalized PDF (up to 20 MB)"
+                                label="Publication proof (PDF up to 20 MB)"
                                 type="file"
                                 accept=".pdf"
                                 required
                                 error={errors.manuscript_file}
                             />
                             <Button type="submit" disabled={processing} className="w-fit">
-                                Send proof to author
+                                {manuscript.status === 'proof_changes_requested'
+                                    ? 'Send revised proof to author'
+                                    : 'Send proof to author'}
                             </Button>
                         </>
                     )}

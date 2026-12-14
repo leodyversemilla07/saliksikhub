@@ -34,6 +34,7 @@ export default function StageDiscussions({
     discussions = [],
     stages = [],
     selectedStage = null,
+    suggestedParticipant = null,
     messages = [],
     attachments = [],
     participantChoices = [],
@@ -50,6 +51,7 @@ export default function StageDiscussions({
     discussions?: Discussion[];
     stages?: Stage[];
     selectedStage?: Stage | null;
+    suggestedParticipant?: number | null;
     messages?: Message[];
     attachments?: Attachment[];
     participantChoices?: Participant[];
@@ -233,6 +235,7 @@ export default function StageDiscussions({
                                             Visible to
                                             <select
                                                 name="audience"
+                                                defaultValue={selectedStage === 'copyediting' ? 'shared' : 'editorial'}
                                                 className="rounded-md border bg-background px-3 py-2"
                                             >
                                                 <option value="editorial">Selected editors</option>
@@ -244,7 +247,15 @@ export default function StageDiscussions({
                                     )}
                                 </div>
                                 {editorial && (
-                                    <ParticipantPicker choices={participantChoices} error={errors.participant_ids} />
+                                    <ParticipantPicker
+                                        choices={participantChoices}
+                                        selected={
+                                            selectedStage === 'copyediting' && suggestedParticipant
+                                                ? [suggestedParticipant]
+                                                : []
+                                        }
+                                        error={errors.participant_ids}
+                                    />
                                 )}
                                 <AccountField
                                     name="subject"
@@ -342,7 +353,7 @@ function ParticipantPicker({
     );
 }
 
-function AttachmentField({ error }: { error?: string }) {
+export function AttachmentField({ error }: { error?: string }) {
     return (
         <div className="grid gap-1">
             <AccountField
@@ -358,7 +369,7 @@ function AttachmentField({ error }: { error?: string }) {
     );
 }
 
-function MessageFiles({ path, files }: { path: string; files: Attachment[] }) {
+export function MessageFiles({ path, files }: { path: string; files: Attachment[] }) {
     if (files.length === 0) return null;
 
     return (
@@ -378,7 +389,7 @@ function MessageFiles({ path, files }: { path: string; files: Attachment[] }) {
     );
 }
 
-function MessageField({ label, error }: { label: string; error?: string }) {
+export function MessageField({ label, error }: { label: string; error?: string }) {
     return (
         <label className="grid gap-2 text-sm">
             {label}

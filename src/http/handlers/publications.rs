@@ -428,7 +428,7 @@ async fn render_issue(journal: journals::Journal, issue: Option<Issue>) -> larav
 
 pub(super) fn issues(journal_id: i64) -> db::Builder {
     db::table("issues")
-        .filter(col("journal_id").eq(journal_id) & col("status").eq("published"))
+        .filter(col("journal_id").eq(journal_id) & released_issue("status", "publication_date"))
         .select([
             "id",
             "slug",
@@ -439,6 +439,10 @@ pub(super) fn issues(journal_id: i64) -> db::Builder {
             "publication_date",
             "doi",
         ])
+}
+
+pub(super) fn released_issue(status: &str, publication_date: &str) -> db::Condition {
+    col(status).eq("published") & (col(publication_date).is_null() | col(publication_date).le(laravel::now().date()))
 }
 
 pub(super) fn articles(journal_id: i64) -> db::Builder {

@@ -15,6 +15,8 @@ use serde_json::Value;
 use super::{editorial, journals, member_admin, notifications};
 use crate::models::User;
 
+pub mod actions;
+pub mod conversation;
 pub mod files;
 pub mod forms;
 pub mod reminders;
@@ -29,6 +31,7 @@ const ASSIGNABLE: [&str; 4] = [
     "in_review",
 ];
 const ACTIVE: [&str; 2] = ["accepted", "in_progress"];
+const PENDING: [&str; 3] = ["invited", "accepted", "in_progress"];
 
 #[derive(db::FromRow, Serialize)]
 struct ReviewEntry {
@@ -75,6 +78,7 @@ struct Reviewer {
 #[derive(db::FromRow, Serialize)]
 struct EditorialReview {
     id: i64,
+    reviewer_id: i64,
     name: String,
     status: String,
     review_round: i32,
@@ -84,6 +88,7 @@ struct EditorialReview {
     response_due_date: Option<Timestamp>,
     due_date: Option<Timestamp>,
     extension_reason: Option<String>,
+    requested_due_date: Option<Timestamp>,
     form_answers: Option<Value>,
 }
 
@@ -188,6 +193,7 @@ pub async fn assignments(
         .filter(col("r.manuscript_id").eq(id) & col("r.deleted_at").is_null())
         .select([
             "r.id",
+            "r.reviewer_id",
             "u.name",
             "r.status",
             "r.review_round",
@@ -197,17 +203,19 @@ pub async fn assignments(
             "r.response_due_date",
             "r.due_date",
             "r.extension_reason",
+            "r.requested_due_date",
         ])
         .add_select([db::raw!("CASE WHEN r.status = 'completed' THEN r.form_answers END").alias("form_answers")])
         .order_by(col("r.review_round").desc())
         .order_by("r.id")
         .get()
         .await?;
+    let activity = actions::history(id).await?;
     Ok(inertia::render(
         "ReviewAssignments",
         props! {
             journal => journal, manuscript => manuscript, reviewers => reviewers, reviews => reviews, rounds => rounds,
-            supplements => supplements, reviewForms => review_forms,
+            supplements => supplements, reviewForms => review_forms, activity => activity,
             activeRound => active_round, nextRound => next_round, reviewMode => review_mode, canOpen => can_open, canAssign => can_assign,
         },
     ))
@@ -256,21 +264,7 @@ pub async fn assign(
             .update(values! { status: "in_review", updated_at: now })
             .await?;
         for reviewer in &reviewers {
-            let inserted = db::table("reviews")
-                .insert_or_ignore(values! {
-                    manuscript_id: id, reviewer_id: *reviewer, review_round: form.review_round,
-                    response_due_date: response_due, due_date: due, invitation_sent_at: now, created_at: now, updated_at: now,
-                })
-                .await?;
-            if inserted != 0 {
-                let review_id: i64 = db::table("reviews").filter(col("manuscript_id").eq(id)
-                    & col("reviewer_id").eq(*reviewer) & col("review_round").eq(form.review_round))
-                    .value("id").await?.or_abort(404)?;
-                let title = db::table("manuscripts").filter(col("id").eq(id)).value::<String>("title").await?.or_abort(404)?;
-                let message = format!("You were invited to review “{title}”.");
-                notifications::to_user(*reviewer, journal.id, "review_invitation", "Peer review invitation",
-                    &message, &format!("/reviewer/reviews/{review_id}")).await?;
-            }
+            invite(journal.id, id, form.review_round, *reviewer, response_due, due).await?;
         }
         Ok(())
     })
@@ -439,7 +433,7 @@ pub async fn extension(
             query
                 .filter(col("status").is_in(ACTIVE))
                 .update(values! {
-                    due_date: due, extension_requested: true, extension_reason: &form.reason,
+                    requested_due_date: due, extension_requested: true, extension_reason: &form.reason,
                     updated_at: laravel::now().timestamp(),
                 })
                 .await?,
@@ -549,6 +543,46 @@ fn eligible_reviewers(journal_id: i64, manuscript_id: i64) -> db::Builder {
         .select(["u.id", "u.name"])
 }
 
+async fn invite(
+    journal: i64,
+    manuscript: i64,
+    round: i32,
+    reviewer: i64,
+    response: Option<Timestamp>,
+    due: Timestamp,
+) -> laravel::Result<bool> {
+    let now = laravel::now().timestamp();
+    let inserted = db::table("reviews")
+        .insert_or_ignore(values! {
+            manuscript_id: manuscript, reviewer_id: reviewer, review_round: round,
+            response_due_date: response, due_date: due, invitation_sent_at: now, created_at: now, updated_at: now,
+        })
+        .await?;
+    if inserted == 0 {
+        return Ok(false);
+    }
+    let review: i64 = db::table("reviews")
+        .filter(col("manuscript_id").eq(manuscript) & col("reviewer_id").eq(reviewer) & col("review_round").eq(round))
+        .value("id")
+        .await?
+        .or_abort(404)?;
+    let title: String = db::table("manuscripts")
+        .filter(col("id").eq(manuscript))
+        .value("title")
+        .await?
+        .or_abort(404)?;
+    notifications::to_user(
+        reviewer,
+        journal,
+        "review_invitation",
+        "Peer review invitation",
+        &format!("You were invited to review “{title}”."),
+        &format!("/reviewer/reviews/{review}"),
+    )
+    .await?;
+    Ok(true)
+}
+
 async fn reviewer_journal(user: &User, request: &Request) -> laravel::Result<journals::Journal> {
     let journal = journals::current(request).await?.or_abort(404)?;
     if !member_admin::can_review(user, journal.id).await? {
@@ -558,13 +592,17 @@ async fn reviewer_journal(user: &User, request: &Request) -> laravel::Result<jou
 }
 
 fn owned(journal_id: i64, user_id: u64) -> db::Builder {
+    review_rows().filter(col("r.reviewer_id").eq(user_id) & col("m.journal_id").eq(journal_id))
+}
+
+fn review_rows() -> db::Builder {
     db::table("reviews as r")
         .join("manuscripts as m", col("m.id").eq(col("r.manuscript_id")))
         .join(
             "review_rounds as rr",
             col("rr.manuscript_id").eq(col("r.manuscript_id")) & col("rr.number").eq(col("r.review_round")),
         )
-        .filter(col("r.reviewer_id").eq(user_id) & col("m.journal_id").eq(journal_id) & col("r.deleted_at").is_null())
+        .filter(col("r.deleted_at").is_null())
 }
 
 fn review_query(journal_id: i64, user_id: u64, id: i64) -> db::Builder {

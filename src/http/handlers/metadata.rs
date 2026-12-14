@@ -84,7 +84,7 @@ pub(crate) fn released() -> db::Builder {
             "issues as article_issue",
             col("article_issue.id").eq(col("manuscripts.issue_id"))
                 & col("article_issue.journal_id").eq(col("manuscripts.journal_id"))
-                & col("article_issue.status").eq("published"),
+                & publications::released_issue("article_issue.status", "article_issue.publication_date"),
         )
         .filter(col("journals.is_active").eq(true) & col("manuscripts.slug").is_not_null())
         .filter(publications::released_article())

@@ -3,10 +3,11 @@ use laravel::http::middleware::{CacheHeaders, LimitUploads};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    administration, announcement_admin, announcements, branding, catalog_admin, checkout, cms_admin, decisions,
-    discussions, editorial, galleys, install, issues, journals, member_admin, menus, notifications, payment_history,
-    payment_refunds, paypal_checkout, production, publication_versions, publications, reader_subscriptions, reviews,
-    search_index, session, submissions, subscription_checkout, subscription_plans, subscriptions, themes, usage,
+    administration, announcement_admin, announcements, branding, catalog_admin, checkout, cms_admin, copyediting,
+    decisions, discussions, editorial, galleys, install, issues, journals, member_admin, menus, notifications,
+    payment_history, payment_refunds, paypal_checkout, production, publication_versions, publications,
+    reader_subscriptions, reviews, search_index, session, submissions, subscription_checkout, subscription_plans,
+    subscriptions, themes, usage,
 };
 use crate::http::middleware::record_usage::track;
 
@@ -182,6 +183,18 @@ pub fn routes(route: &mut Router) {
             route
                 .post("/editor/manuscripts/{id}/upload-finalized", production::upload)
                 .middleware(LimitUploads::megabytes(21));
+            route.get("/editor/manuscripts/{id}/copyediting", copyediting::show);
+            route.post("/editor/manuscripts/{id}/copyediting/assignee", copyediting::assign);
+            route
+                .post("/editor/manuscripts/{id}/copyediting/files", copyediting::store)
+                .middleware(LimitUploads::megabytes(21));
+            route
+                .get(
+                    "/editor/manuscripts/{id}/copyediting/files/{file}",
+                    copyediting::download,
+                )
+                .middleware(CacheHeaders::new().private().no_store());
+            route.post("/editor/manuscripts/{id}/copyediting/handoff", copyediting::handoff);
             route.get("/editor/manuscripts/{id}/prepare-publication", production::show);
             route.post("/editor/manuscripts/{id}/prepare-publication", production::publish);
             route.get("/editor/manuscripts/{id}/versions", publication_versions::index);
@@ -260,6 +273,36 @@ pub fn routes(route: &mut Router) {
             route.get("/reviewer/reviews", reviews::index);
             route.get("/reviewer/reviews/history", reviews::history);
             route.get("/reviewer/reviews/{id}", reviews::show);
+            route.post(
+                "/editor/manuscripts/{id}/reviews/{review}/actions",
+                reviews::actions::store,
+            );
+            route.get(
+                "/editor/manuscripts/{id}/reviews/{review}/conversation",
+                reviews::conversation::show,
+            );
+            route
+                .post(
+                    "/editor/manuscripts/{id}/reviews/{review}/conversation",
+                    reviews::conversation::store,
+                )
+                .middleware(LimitUploads::megabytes(31));
+            route
+                .get(
+                    "/editor/manuscripts/{id}/reviews/{review}/conversation/attachments/{attachment}",
+                    reviews::conversation::download,
+                )
+                .middleware(CacheHeaders::new().private().no_store());
+            route.get("/reviewer/reviews/{review}/conversation", reviews::conversation::show);
+            route
+                .post("/reviewer/reviews/{review}/conversation", reviews::conversation::store)
+                .middleware(LimitUploads::megabytes(31));
+            route
+                .get(
+                    "/reviewer/reviews/{review}/conversation/attachments/{attachment}",
+                    reviews::conversation::download,
+                )
+                .middleware(CacheHeaders::new().private().no_store());
             route.get("/reviewer/reviews/{id}/download", reviews::download);
             route.get(
                 "/reviewer/reviews/{id}/files/{position}",
@@ -280,6 +323,10 @@ pub fn routes(route: &mut Router) {
             route.get("/author/manuscripts/{id}/approve", production::author_proof);
             route.get("/author/manuscripts/{id}/proof", production::download_proof);
             route.post("/author/manuscripts/{id}/approve", production::approve);
+            route.post(
+                "/author/manuscripts/{id}/proof-corrections",
+                production::request_corrections,
+            );
             route.get("/author/manuscripts/{id}/revision", submissions::revise);
             route.post("/author/manuscripts/{id}/revision", submissions::store_revision);
         });

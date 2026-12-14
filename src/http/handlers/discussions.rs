@@ -23,6 +23,8 @@ const REVIEW_STATUSES: &[&str] = &[
     "conditionally_accepted",
 ];
 const PRODUCTION_STATUSES: &[&str] = &[
+    "in_production",
+    "proof_changes_requested",
     "awaiting_author_approval",
     "ready_for_publication",
     "published",
@@ -36,6 +38,8 @@ struct Manuscript {
     status: String,
     #[serde(skip)]
     author_id: i64,
+    #[serde(skip)]
+    copyeditor_id: Option<i64>,
 }
 
 #[derive(db::FromRow, Serialize)]
@@ -51,8 +55,8 @@ struct Discussion {
 }
 
 #[derive(db::FromRow, Serialize)]
-struct Message {
-    id: i64,
+pub(super) struct Message {
+    pub(super) id: i64,
     name: String,
     sender_role: String,
     body: String,
@@ -87,9 +91,9 @@ pub struct Start {
 #[validate(authenticated)]
 pub struct Reply {
     #[validate(required, max_length(6000))]
-    body: String,
+    pub(super) body: String,
     #[validate(bail, max_items(3), mimes("pdf", "docx", "png", "jpg"), max_kilobytes(10240))]
-    attachments: Option<Vec<UploadedFile>>,
+    pub(super) attachments: Option<Vec<UploadedFile>>,
 }
 
 struct Workspace {
@@ -123,6 +127,7 @@ pub async fn index(
     } else {
         Vec::new()
     };
+    let suggested_participant = workspace.manuscript.copyeditor_id.filter(|id| *id != workspace.actor);
     Ok(inertia::render(
         "StageDiscussions",
         props! {
@@ -130,6 +135,7 @@ pub async fn index(
             editorial => workspace.editorial, base => workspace.path(),
             discussions => discussions, stages => workspace.stages().await?, selectedStage => filters.stage,
             participantChoices => participant_choices,
+            suggestedParticipant => suggested_participant,
             page => page, lastPage => last_page,
         },
     ))
@@ -148,24 +154,7 @@ pub async fn show(
         .first()
         .await?
         .or_abort(404)?;
-    let query = db::table("manuscript_discussion_messages as message")
-        .left_join("users as sender", col("sender.id").eq(col("message.sender_id")))
-        .filter(col("message.discussion_id").eq(thread));
-    let last_page = query.clone().count().await?.div_ceil(30).max(1);
-    let page = filters.page.unwrap_or(1).clamp(1, last_page);
-    let mut messages: Vec<Message> = query
-        .select([
-            "message.id",
-            "message.sender_role",
-            "message.body",
-            "message.created_at",
-        ])
-        .add_select([db::raw!("COALESCE(sender.name, 'Former participant')").alias("name")])
-        .order_by(col("message.id").desc())
-        .for_page(page, 30)
-        .get()
-        .await?;
-    messages.reverse();
+    let (messages, page, last_page) = messages(thread, filters.page, false).await?;
     let message_ids: Vec<_> = messages.iter().map(|message| message.id).collect();
     let files = attachments::list(&message_ids).await?;
     let can_manage = workspace.can_manage(&discussion);
@@ -188,6 +177,39 @@ pub async fn show(
     ))
 }
 
+pub(super) async fn messages(
+    thread: i64,
+    page: Option<u64>,
+    reviewer_thread: bool,
+) -> laravel::Result<(Vec<Message>, u64, u64)> {
+    let query = db::table("manuscript_discussion_messages as message").filter(col("message.discussion_id").eq(thread));
+    let last_page = query.clone().count().await?.div_ceil(30).max(1);
+    let page = page.unwrap_or(1).clamp(1, last_page);
+    let query = if reviewer_thread {
+        query.add_select([db::raw!(
+            "CASE WHEN message.sender_role = 'editor' THEN 'Editorial team' ELSE 'Reviewer' END"
+        )
+        .alias("name")])
+    } else {
+        query
+            .left_join("users as sender", col("sender.id").eq(col("message.sender_id")))
+            .add_select([db::raw!("COALESCE(sender.name, 'Former participant')").alias("name")])
+    };
+    let mut messages: Vec<Message> = query
+        .add_select([
+            "message.id",
+            "message.sender_role",
+            "message.body",
+            "message.created_at",
+        ])
+        .order_by(col("message.id").desc())
+        .for_page(page, 30)
+        .get()
+        .await?;
+    messages.reverse();
+    Ok((messages, page, last_page))
+}
+
 pub async fn store(
     user: Authenticated<User>,
     Params(id): Params<i64>,
@@ -203,15 +225,22 @@ pub async fn store(
     }
     let creator = workspace.editorial.then_some(workspace.actor);
     let uploads = form.attachments.as_deref().unwrap_or_default();
-    let thread = attachments::with_stored(id, uploads, async |files| {
+    let thread = attachments::with_stored(&format!("discussions/{id}"), uploads, async |files| {
         db::transaction_with_attempts(3, async |_| {
-            let chosen = participants::validate(&workspace, participants, creator).await?;
+            let assigned = if !workspace.editorial && form.stage == "copyediting" {
+                let editor = workspace.manuscript.copyeditor_id;
+                let members = editorial::memberships(workspace.journal.id).filter(editor.map(|id| col("user_id").eq(id)));
+                if editor.is_some() && members.exists().await? { editor } else { None }
+            } else {
+                None
+            };
+            let chosen = if let Some(editor) = assigned { vec![editor] } else { participants::validate(&workspace, participants, creator).await? };
             let now = laravel::now().timestamp();
             let thread = db::table("manuscript_discussions")
                 .insert_get_id(
                     values! {
                         manuscript_id: id, stage: &form.stage, audience: &form.audience, subject: &form.subject,
-                        restricted: workspace.editorial, created_by: creator, created_at: now, updated_at: now,
+                restricted: workspace.editorial || assigned.is_some(), created_by: creator, created_at: now, updated_at: now,
                     },
                     "id",
                 )
@@ -243,7 +272,7 @@ pub async fn reply(
         return Err(laravel::abort(404));
     }
     let uploads = form.attachments.as_deref().unwrap_or_default();
-    attachments::with_stored(id, uploads, async |files| {
+    attachments::with_stored(&format!("discussions/{id}"), uploads, async |files| {
         db::transaction_with_attempts(3, async |_| {
             discussion
                 .clone()
@@ -284,7 +313,7 @@ impl Workspace {
         };
         let manuscript = query
             .filter(col("id").eq(id))
-            .select(["id", "title", "status"])
+            .select(["id", "title", "status", "copyeditor_id"])
             .add_select([col("user_id").alias("author_id")])
             .first()
             .await?
@@ -299,7 +328,8 @@ impl Workspace {
     }
 
     fn discussions(&self) -> db::Builder {
-        let query = db::table("manuscript_discussions").filter(col("manuscript_id").eq(self.manuscript.id));
+        let query = db::table("manuscript_discussions")
+            .filter(col("manuscript_id").eq(self.manuscript.id) & col("review_id").is_null());
         match (self.editorial, self.manager) {
             (true, true) => query,
             (true, false) => query.filter(participants::access(self.actor)),

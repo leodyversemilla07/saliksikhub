@@ -5,6 +5,7 @@ pub mod branding;
 pub mod catalog_admin;
 pub mod checkout;
 pub mod cms_admin;
+pub mod copyediting;
 pub mod decisions;
 pub mod discussions;
 pub mod editorial;
