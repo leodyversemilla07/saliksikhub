@@ -5,6 +5,7 @@ use laravel::prelude::*;
 use crate::http::handlers::{passwords, profile, registration, session, two_factor, verification};
 
 pub(super) fn routes(route: &mut Router) {
+    route.get("/profile/avatar", profile::show_avatar);
     route.middleware(RedirectIfAuthenticated).group(|route| {
         route.get("/login", session::show);
         route.post("/login", session::store);
@@ -31,7 +32,6 @@ pub(super) fn routes(route: &mut Router) {
         route.get("/profile", profile::edit);
         route.patch("/profile", profile::update_profile);
         route.delete("/profile", profile::destroy);
-        route.get("/profile/avatar", profile::show_avatar);
         route.post("/profile/avatar", profile::upload_avatar);
         route.put("/user/password", profile::update_password);
         route.get("/user/two-factor-authentication", two_factor::settings);

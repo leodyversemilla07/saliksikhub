@@ -319,7 +319,7 @@ Create a fresh SQLite template with the Rust migrations and run the rehearsal:
 
 ```bash
 migration_dir=$(mktemp -d)
-DATABASE_URL="sqlite://$migration_dir/template.sqlite?mode=rwc" cargo run -- migrate
+DB_CONNECTION=sqlite DATABASE_URL="sqlite://$migration_dir/template.sqlite?mode=rwc" cargo run -- migrate
 python3 database/import_legacy.py \
     --source /path/to/legacy.sqlite \
     --template "$migration_dir/template.sqlite" \
@@ -345,6 +345,36 @@ bundle private because it contains account hashes and private uploads.
 
 Run the importer tests with `cargo build --locked` followed by
 `python3 -B -m unittest discover -s tests -p test_legacy_import.py`.
+
+### Rehearse and switch production
+
+1. Rehearse from a private, consistent copy of the production SQLite database
+   and its matching local and object-storage files. Use the legacy timezone.
+   If the source uses a different database engine, prepare and verify a
+   SQLite snapshot with the legacy tables and IDs before running the importer.
+2. Save the verified bundle with `--output`. Review `report.json` against the
+   source counts, especially omitted records and columns, issues and manuscripts
+   without a journal, and file counts. Resolve or explicitly account for those
+   differences before using the bundle in production.
+3. Start the Rust app on a separate staging host with the bundle's `storage/`,
+   the release binary, `public/`, and `resources/views/`. Configure
+   `DB_CONNECTION=sqlite`, point `DATABASE_URL` at the bundled database, and
+   put `storage/` on a persistent volume. Use `MAIL_MAILER=log` and test payment
+   credentials for the rehearsal. Use the matching `APP_KEY` if the bundle
+   includes migrated two-factor credentials. Sign in as an imported
+   admin, open a published article and PDF, and verify that private files
+   require the appropriate access. Check a draft, a subscription-only article,
+   and a journal with its own domain when the snapshot contains them.
+4. At the approved switch, pause PHP writes, queue workers, and scheduled
+   jobs. Take a final matching database and file snapshot, rerun the import,
+   and repeat the staging checks. Configure the Rust host's public HTTPS URL,
+   trusted proxy, mail, and payment webhooks as used by the deployment. Start
+   the Rust queue worker and scheduler when the Rust app takes over traffic.
+5. Retain the PHP application and final backup for rollback. Before switching
+   traffic back after Rust has accepted writes, account for new submissions,
+   uploads, and payments recorded in Rust.
+
+[Laravel for Rust deployment guide](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/deployment.md)
 
 ## License
 

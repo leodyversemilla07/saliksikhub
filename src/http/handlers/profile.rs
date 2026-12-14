@@ -147,7 +147,8 @@ pub async fn update_password(auth: Auth<User>, Valid(input): Valid<ChangePasswor
     Ok(Redirect::to("/profile").with("status", "Password updated."))
 }
 
-pub async fn show_avatar(user: Authenticated<User>) -> laravel::Result<FileResponse> {
+pub async fn show_avatar(auth: Auth<User>) -> laravel::Result<FileResponse> {
+    let user = auth.user().await?.or_abort(404)?;
     let path = user.avatar.as_deref().and_then(avatar_path).or_abort(404)?;
     let mime = branding::image_type(&path, "avatars/").or_abort(404)?;
     Ok(storage::disk("local")?.response(&path)?.content_type(mime))

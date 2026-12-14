@@ -2296,7 +2296,14 @@ async fn profile_images_remain_private_to_the_signed_in_account(app: Application
         .assert_ok()
         .assert_header("content-type", "image/png");
     app.get("/profile/avatar").acting_as(&other).await.assert_status(404);
-    app.get("/profile/avatar").await.assert_redirect_to("/login");
+    let guest = app.get("/profile/avatar").await;
+    guest.assert_status(404);
+    app.post("/login")
+        .with_cookies_from(&guest)
+        .form([("email", author.email.as_str()), ("password", "password")])
+        .await
+        .assert_redirect_to("/dashboard")
+        .assert_authenticated_as(&author);
     let path = db::table("users")
         .filter(db::col("id").eq(author.id))
         .value::<String>("avatar")
