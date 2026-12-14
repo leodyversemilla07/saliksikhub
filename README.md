@@ -26,7 +26,8 @@ The app is based on the [shadcn Rust React starter](https://github.com/shadcn/la
 - PayPal Checkout and refunds for manuscript fees and prepaid subscriptions
 - Scheduled renewal reminders for individual online subscriptions
 
-Production data transfer remains part of the migration.
+SaliksikHub is currently in development. Use **Run locally** for a fresh
+database, or rehearse the importer with a legacy development database.
 
 ## Run locally
 
@@ -305,7 +306,7 @@ the original gateway dashboard to refund legacy transactions. For Rust
 Checkout payments, refunds initiated in the Stripe Dashboard are reflected
 after Stripe sends the refund event. [Stripe refunds](https://docs.stripe.com/refunds) · [PayPal refunds](https://developer.paypal.com/docs/api/payments/v2/#captures_refund)
 
-## Transfer legacy data
+## Import an existing development database
 
 The importer reads a consistent legacy SQLite snapshot and the matching file
 backup. It preserves record IDs and bcrypt passwords for ported features,
@@ -346,35 +347,12 @@ bundle private because it contains account hashes and private uploads.
 Run the importer tests with `cargo build --locked` followed by
 `python3 -B -m unittest discover -s tests -p test_legacy_import.py`.
 
-### Rehearse and switch production
-
-1. Rehearse from a private, consistent copy of the production SQLite database
-   and its matching local and object-storage files. Use the legacy timezone.
-   If the source uses a different database engine, prepare and verify a
-   SQLite snapshot with the legacy tables and IDs before running the importer.
-2. Save the verified bundle with `--output`. Review `report.json` against the
-   source counts, especially omitted records and columns, issues and manuscripts
-   without a journal, and file counts. Resolve or explicitly account for those
-   differences before using the bundle in production.
-3. Start the Rust app on a separate staging host with the bundle's `storage/`,
-   the release binary, `public/`, and `resources/views/`. Configure
-   `DB_CONNECTION=sqlite`, point `DATABASE_URL` at the bundled database, and
-   put `storage/` on a persistent volume. Use `MAIL_MAILER=log` and test payment
-   credentials for the rehearsal. Use the matching `APP_KEY` if the bundle
-   includes migrated two-factor credentials. Sign in as an imported
-   admin, open a published article and PDF, and verify that private files
-   require the appropriate access. Check a draft, a subscription-only article,
-   and a journal with its own domain when the snapshot contains them.
-4. At the approved switch, pause PHP writes, queue workers, and scheduled
-   jobs. Take a final matching database and file snapshot, rerun the import,
-   and repeat the staging checks. Configure the Rust host's public HTTPS URL,
-   trusted proxy, mail, and payment webhooks as used by the deployment. Start
-   the Rust queue worker and scheduler when the Rust app takes over traffic.
-5. Retain the PHP application and final backup for rollback. Before switching
-   traffic back after Rust has accepted writes, account for new submissions,
-   uploads, and payments recorded in Rust.
-
-[Laravel for Rust deployment guide](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/deployment.md)
+To verify an imported bundle, review `report.json`, then use its `storage/`
+directory in a separate copy of the Rust app. Set `DB_CONNECTION=sqlite` and
+point `DATABASE_URL` at the bundled database. Use `MAIL_MAILER=log` and test
+payment credentials. If the bundle contains migrated two-factor credentials,
+use the `APP_KEY` used to convert them. Check admin sign-in, a published
+article and PDF, and access restrictions on private files.
 
 ## License
 
