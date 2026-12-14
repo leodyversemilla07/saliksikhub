@@ -1,8 +1,21 @@
 import { Link } from '@inertiajs/react';
 import { Authors } from '@/components/publications';
-import { Badge } from '@/components/ui/badge';
 import { buttonVariants } from '@/components/ui/button';
-import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
+import EditorialWorkspace from '@/layouts/EditorialWorkspace';
+import type { Journal } from '@/layouts/JournalLayout';
+
+const reviewAction = { label: 'Open peer review', suffix: '/reviews' };
+const copyeditingAction = { label: 'Open copyediting', suffix: '/prepare-publication' };
+const submissionActions = new Map([
+    ['under_review', reviewAction],
+    ['awaiting_reviewer_selection', reviewAction],
+    ['awaiting_reviewer_assignment', reviewAction],
+    ['in_review', reviewAction],
+    ['revision_submitted', { label: 'Review author revision', suffix: '/reviews' }],
+    ['accepted', copyeditingAction],
+    ['in_copyediting', copyeditingAction],
+    ['ready_for_publication', { label: 'Prepare publication', suffix: '/prepare-publication' }],
+]);
 
 export default function EditorialManuscript({
     journal,
@@ -22,62 +35,34 @@ export default function EditorialManuscript({
     canScreen: boolean;
 }) {
     const url = `/editor/manuscripts/${manuscript.id}`;
+    const action = canScreen
+        ? { label: 'Initial screening', suffix: '/initial-screening' }
+        : submissionActions.get(manuscript.status);
 
     return (
-        <JournalLayout journal={journal} title={manuscript.title}>
+        <EditorialWorkspace journal={journal} manuscript={manuscript} section="submission" title="Submission details">
             <article className="max-w-3xl">
-                <Link href="/editor/manuscripts" className="text-sm underline">
-                    Editorial manuscripts
-                </Link>
-                <h1 className="mb-4 mt-5 font-serif text-5xl">{manuscript.title}</h1>
-                <Badge variant="secondary" className="capitalize">
-                    {manuscript.status.replaceAll('_', ' ')}
-                </Badge>
-                <p className="mt-4">
+                <p className="text-sm font-medium">
                     <Authors authors={manuscript.authors} />
                 </p>
-                <h2 className="mb-3 mt-8 font-serif text-3xl">Abstract</h2>
+                <h3 className="mb-2 mt-6 font-medium">Abstract</h3>
                 <p className="whitespace-pre-wrap">{manuscript.summary}</p>
                 <p className="mt-5">
                     <strong>Keywords </strong>
                     {manuscript.keywords}
                 </p>
                 <div className="mt-6 flex flex-wrap gap-4">
-                    {canScreen && (
-                        <Link className={buttonVariants()} href={`${url}/initial-screening`}>
-                            Initial screening
+                    {action && (
+                        <Link className={buttonVariants()} href={`${url}${action.suffix}`}>
+                            {action.label}
                         </Link>
                     )}
-                    <Link className={buttonVariants({ variant: 'outline' })} href={`${url}/decisions`}>
-                        Editorial decisions
-                    </Link>
                     {['published', 'published_online_first'].includes(manuscript.status) && (
-                        <>
-                            <Link className={buttonVariants({ variant: 'outline' })} href={`${url}/versions`}>
-                                Publication versions
-                            </Link>
-                            <Link
-                                className={buttonVariants({ variant: 'outline' })}
-                                href={`/statistics/manuscripts/${manuscript.id}`}
-                            >
-                                Article usage
-                            </Link>
-                        </>
-                    )}
-                    {[
-                        'accepted',
-                        'in_copyediting',
-                        'awaiting_author_approval',
-                        'ready_for_publication',
-                        'published',
-                    ].includes(manuscript.status) && (
-                        <Link className={buttonVariants()} href={`${url}/prepare-publication`}>
-                            Publication preparation
-                        </Link>
-                    )}
-                    {!canScreen && (
-                        <Link className={buttonVariants({ variant: 'outline' })} href={`${url}/reviews`}>
-                            Peer reviews
+                        <Link
+                            className={buttonVariants({ variant: 'outline' })}
+                            href={`/statistics/manuscripts/${manuscript.id}`}
+                        >
+                            Article usage
                         </Link>
                     )}
                     {manuscript.has_manuscript && (
@@ -87,6 +72,6 @@ export default function EditorialManuscript({
                     )}
                 </div>
             </article>
-        </JournalLayout>
+        </EditorialWorkspace>
     );
 }

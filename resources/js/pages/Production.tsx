@@ -1,9 +1,9 @@
 import { Form, Link } from '@inertiajs/react';
 import { useState } from 'react';
 import AccountField from '@/components/AccountField';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
+import EditorialWorkspace, { type EditorialSubmission } from '@/layouts/EditorialWorkspace';
+import type { Journal } from '@/layouts/JournalLayout';
 
 export default function Production({
     journal,
@@ -12,21 +12,19 @@ export default function Production({
     today,
 }: {
     journal: Journal;
-    manuscript: { id: number; title: string; status: string };
+    manuscript: EditorialSubmission;
     scheduled: string | null;
     today: string;
 }) {
     const path = `/editor/manuscripts/${manuscript.id}`;
     const [publicationDate, setPublicationDate] = useState('');
     return (
-        <JournalLayout journal={journal} title="Publication preparation">
-            <Link href={path} className="text-sm underline">
-                {manuscript.title}
-            </Link>
-            <h1 className="mb-4 mt-4 font-serif text-5xl">Publication preparation</h1>
-            <Badge className="capitalize" variant="secondary">
-                {manuscript.status.replaceAll('_', ' ')}
-            </Badge>
+        <EditorialWorkspace
+            journal={journal}
+            manuscript={manuscript}
+            section="production"
+            title="Publication preparation"
+        >
             {manuscript.status === 'accepted' && (
                 <Form action={`${path}/start-copyediting`} method="post" className="mt-8">
                     {({ processing }) => (
@@ -100,6 +98,6 @@ export default function Production({
                     )}
                 </Form>
             )}
-        </JournalLayout>
+        </EditorialWorkspace>
     );
 }

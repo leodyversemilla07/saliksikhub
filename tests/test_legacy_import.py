@@ -226,6 +226,43 @@ class LegacyImportTest(unittest.TestCase):
         self.assertFalse((app_storage / "public/manuscripts").exists())
         self.assertFalse((app_storage / "public/avatars").exists())
 
+    def test_legacy_review_rounds_only_keep_identifiable_manuscript_files(self):
+        with closing(sqlite3.connect(self.source)) as source, source:
+            source.executescript("""
+                UPDATE manuscripts SET status = 'under_review' WHERE id = 23;
+                DELETE FROM manuscript_revisions WHERE manuscript_id = 23;
+                INSERT INTO manuscripts VALUES (
+                    24, 15, NULL, 42, 'Revised work', 'revised-work', 'Example Editor', 'Abstract', 'research',
+                    'submitted', 'manuscripts/original.pdf', NULL
+                );
+                ALTER TABLE manuscript_revisions ADD COLUMN previous_status TEXT;
+                INSERT INTO manuscript_revisions VALUES (7, 24, 42, 'manuscripts/final.pdf',
+                    '2023-06-02 13:00:00', 'major_revision_required');
+                CREATE TABLE reviews (
+                    id INTEGER PRIMARY KEY, manuscript_id INTEGER, reviewer_id INTEGER,
+                    review_round INTEGER, status TEXT, invitation_sent_at TEXT
+                );
+                INSERT INTO reviews VALUES
+                    (12, 23, 42, 1, 'accepted', '2023-06-01 09:30:00'),
+                    (13, 24, 42, 1, 'invited', '2023-06-01 09:30:00');
+            """)
+        transfer = self.run_import("--output", str(self.output))
+        self.assertEqual(0, transfer.returncode, transfer.stderr)
+        with closing(sqlite3.connect(self.output / "storage/app/database.sqlite")) as bundle:
+            self.assertEqual([
+                (23, 1, "manuscripts/original.pdf", 0),
+                (24, 1, None, 1),
+            ], bundle.execute(
+                "SELECT manuscript_id, number, manuscript_path, closed_at IS NOT NULL "
+                "FROM review_rounds ORDER BY manuscript_id"
+            ).fetchall())
+            self.assertEqual([(12, "accepted"), (13, "cancelled")], bundle.execute(
+                "SELECT id, status FROM reviews ORDER BY id"
+            ).fetchall())
+            self.assertEqual(("revision_submitted",), bundle.execute(
+                "SELECT status FROM manuscripts WHERE id = 24"
+            ).fetchone())
+
     def test_missing_attachment_and_orphaned_reference_abort_before_publishing(self):
         (self.objects / "manuscripts/final.pdf").unlink()
         failure = self.run_import("--output", str(self.output))

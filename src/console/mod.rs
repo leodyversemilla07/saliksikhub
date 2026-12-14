@@ -7,6 +7,7 @@ use laravel::schedule::{self, Schedule};
 
 use crate::counter::prune_session_usage;
 use crate::http::handlers::publication_versions::lifecycle::release_due;
+use crate::http::handlers::reviews::reminders;
 use crate::payments::renewals::charge_due;
 use crate::subscriptions::renewal::send_due;
 
@@ -14,6 +15,11 @@ use crate::subscriptions::renewal::send_due;
 fn schedule(schedule: &mut Schedule) {
     schedule.command("inspire").hourly();
     schedule.call(release_due).name("publication-releases").every_minute();
+    schedule
+        .call(reminders::send_due)
+        .name("peer-review-reminders")
+        .hourly()
+        .without_overlapping();
     schedule
         .call(prune_session_usage)
         .name("counter-session-pruning")

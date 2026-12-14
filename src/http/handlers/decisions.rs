@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::time::{Timestamp, civil::Date};
 use serde::Serialize;
 
-use super::{editorial, notifications};
+use super::{editorial, notifications, reviews::rounds};
 use crate::models::User;
 
 const DECIDABLE: [&str; 8] = [
@@ -81,6 +81,7 @@ pub async fn store(
         if updated == 0 {
             return Err(laravel::abort(409));
         }
+        rounds::close(id, now).await?;
         db::table("editorial_decisions").insert(values! {
             manuscript_id: id, editor_id: user.id, decision_type: &form.decision, comments_to_author: &form.comments,
             revision_deadline: form.revision_deadline, decision_date: now, status: "Finalized", created_at: now, updated_at: now,

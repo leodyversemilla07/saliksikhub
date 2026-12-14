@@ -11,7 +11,14 @@ export default function Reviews({
     lastPage,
 }: {
     journal: Journal;
-    reviews: { id: number; title: string; status: string; review_round: number; due_date: string | null }[];
+    reviews: {
+        id: number;
+        title: string;
+        status: string;
+        review_round: number;
+        response_due_date: string | null;
+        due_date: string | null;
+    }[];
     history: boolean;
     page: number;
     lastPage: number;
@@ -42,8 +49,15 @@ export default function Reviews({
                                     {review.status.replaceAll('_', ' ')}
                                 </Badge>
                                 <span>Round {review.review_round}</span>
+                                {review.status === 'invited' && review.response_due_date && (
+                                    <time dateTime={review.response_due_date}>
+                                        Respond by {review.response_due_date.slice(0, 10)} (UTC)
+                                    </time>
+                                )}
                                 {review.due_date && (
-                                    <time dateTime={review.due_date}>Due {review.due_date.slice(0, 10)}</time>
+                                    <time dateTime={review.due_date}>
+                                        Report due {review.due_date.slice(0, 10)} (UTC)
+                                    </time>
                                 )}
                             </p>
                         </CardHeader>

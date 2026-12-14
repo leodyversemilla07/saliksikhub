@@ -7,7 +7,7 @@ use laravel::str::Str;
 use laravel::time::Timestamp;
 use serde::Serialize;
 
-use super::{decisions, journals, notifications};
+use super::{decisions, journals, notifications, reviews::rounds};
 use crate::models::User;
 
 #[derive(db::FromRow, Serialize)]
@@ -28,6 +28,13 @@ struct SubmissionDetail {
     keywords: String,
     submission_date: Option<Timestamp>,
     has_manuscript: bool,
+}
+
+#[derive(db::FromRow, Serialize)]
+struct OpenReviewer {
+    review_id: i64,
+    name: String,
+    review_round: i32,
 }
 
 #[laravel::input]
@@ -151,12 +158,27 @@ pub async fn show(user: Authenticated<User>, Params(id): Params<i64>, request: R
         .await?
         .or_abort(404)?;
     let decision: Option<decisions::Decision> = decisions::finalized(id).first().await?;
+    let open_reviewers: Vec<OpenReviewer> = db::table("reviews as r")
+        .join(
+            "review_rounds as rr",
+            col("rr.manuscript_id").eq(col("r.manuscript_id")) & col("rr.number").eq(col("r.review_round")),
+        )
+        .join("users as u", col("u.id").eq(col("r.reviewer_id")))
+        .filter(col("r.manuscript_id").eq(id) & col("r.deleted_at").is_null() & col("r.status").eq("completed"))
+        .filter(col("rr.review_mode").eq("open") & col("rr.closed_at").is_not_null())
+        .select(["u.name", "r.review_round"])
+        .add_select([col("r.id").alias("review_id")])
+        .order_by("r.review_round")
+        .order_by("u.name")
+        .get()
+        .await?;
     let can_revise = REVISION_REQUIRED.contains(&submission.status.as_str());
     let fees = crate::payments::available(id, &submission.status).await?;
     Ok(inertia::render(
         "Submission",
         props! {
             journal => journal, submission => submission, decision => decision, canRevise => can_revise, fees => fees,
+            openReviewers => open_reviewers,
         },
     ))
 }
@@ -246,12 +268,13 @@ pub async fn store_revision(
         let rows = target
             .filter(col("status").eq(&previous.status))
             .update(values! {
-                manuscript_path: &path, status: "submitted", revised_at: now, updated_at: now,
+                manuscript_path: &path, status: "revision_submitted", revised_at: now, updated_at: now,
             })
             .await?;
         if rows == 0 {
             return Err(laravel::abort(409));
         }
+        rounds::close(id, now).await?;
         let version = db::table("manuscript_revisions")
             .filter(col("manuscript_id").eq(id))
             .max::<i32>("version")

@@ -12,11 +12,13 @@ export default function Submission({
     decision,
     canRevise,
     fees,
+    openReviewers,
 }: {
     journal: Journal;
     decision: Decision | null;
     canRevise: boolean;
     fees: { key: string; title: string; amount_minor: number; currency: string; gateways: string[] }[];
+    openReviewers: { review_id: number; name: string; review_round: number }[];
     submission: {
         id: number;
         title: string;
@@ -54,6 +56,12 @@ export default function Submission({
                         Download manuscript
                     </a>
                 )}
+                <Link
+                    href={`/author/manuscripts/${submission.id}/discussions`}
+                    className={buttonVariants({ variant: 'outline', className: 'mt-6 ml-3' })}
+                >
+                    Stage discussions
+                </Link>
                 {['awaiting_author_approval', 'ready_for_publication', 'published'].includes(submission.status) && (
                     <Link
                         href={`/author/manuscripts/${submission.id}/approve`}
@@ -66,6 +74,19 @@ export default function Submission({
                     <div className="mt-8">
                         <DecisionList decisions={[decision]} />
                     </div>
+                )}
+                {openReviewers.length > 0 && (
+                    <section className="mt-8 grid gap-3 border-t pt-5">
+                        <h2 className="font-serif text-2xl">Open review participants</h2>
+                        <ul className="grid gap-2 text-sm">
+                            {openReviewers.map((reviewer) => (
+                                <li key={reviewer.review_id}>
+                                    {reviewer.name}{' '}
+                                    <span className="text-muted-foreground">· Round {reviewer.review_round}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </section>
                 )}
                 {canRevise && (
                     <Link

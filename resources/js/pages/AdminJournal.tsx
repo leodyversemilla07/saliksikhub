@@ -3,6 +3,7 @@ import AccountField from '@/components/AccountField';
 import { ImageUpload, StatusField } from '@/components/AdminCatalogFields';
 import { Button } from '@/components/ui/button';
 import JournalLayout from '@/layouts/JournalLayout';
+import { reviewModes, type ReviewMode } from '@/lib/review-modes';
 
 type JournalRecord = {
     id: number;
@@ -15,6 +16,8 @@ type JournalRecord = {
     eissn: string | null;
     submission_guidelines: string | null;
     review_policy: string | null;
+    review_mode: ReviewMode;
+    review_reminders: boolean;
     publication_frequency: string | null;
     is_active: boolean;
 };
@@ -136,6 +139,52 @@ export default function AdminJournal({
                                     className="rounded-md border bg-background p-3"
                                 />
                             </label>
+                            <fieldset className="grid gap-4 rounded-lg border p-4">
+                                <legend className="px-2 font-medium">Peer review</legend>
+                                <label className="grid gap-2 text-sm">
+                                    Review mode for new rounds
+                                    <select
+                                        name="review_mode"
+                                        defaultValue={record?.review_mode ?? 'single_anonymous'}
+                                        className="rounded-md border bg-background px-3 py-2"
+                                    >
+                                        {Object.entries(reviewModes).map(([value, label]) => (
+                                            <option key={value} value={value}>
+                                                {label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <span className="text-muted-foreground">
+                                        Double-anonymous hides both identities. Single-anonymous shows author names to
+                                        reviewers. Open review also shows the names of reviewers who completed a report
+                                        when the round closes.
+                                    </span>
+                                    {errors.review_mode && (
+                                        <span role="alert" className="text-destructive">
+                                            {errors.review_mode}
+                                        </span>
+                                    )}
+                                </label>
+                                <label className="grid gap-2 text-sm">
+                                    Overdue review reminders
+                                    <select
+                                        name="review_reminders"
+                                        defaultValue={record?.review_reminders ? '1' : '0'}
+                                        className="rounded-md border bg-background px-3 py-2"
+                                    >
+                                        <option value="0">Off</option>
+                                        <option value="1">On</option>
+                                    </select>
+                                    <span className="text-muted-foreground">
+                                        Send an in-app reminder when an invitation response or report is overdue.
+                                    </span>
+                                    {errors.review_reminders && (
+                                        <span role="alert" className="text-destructive">
+                                            {errors.review_reminders}
+                                        </span>
+                                    )}
+                                </label>
+                            </fieldset>
                             <StatusField active={record?.is_active} />
                             <Button type="submit" disabled={processing} className="w-fit">
                                 Save journal
@@ -145,6 +194,12 @@ export default function AdminJournal({
                 </Form>
                 {record && (
                     <>
+                        <Link
+                            href={`${path}/review-forms`}
+                            className="w-fit text-sm font-medium underline underline-offset-4"
+                        >
+                            Manage review forms
+                        </Link>
                         <section className="grid gap-6 border-t pt-6">
                             <ImageUpload
                                 path={`${path}/logo`}

@@ -1,10 +1,10 @@
 use laravel::auth::{Authenticate, RequireVerifiedEmail};
-use laravel::http::middleware::LimitUploads;
+use laravel::http::middleware::{CacheHeaders, LimitUploads};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
     administration, announcement_admin, announcements, branding, catalog_admin, checkout, cms_admin, decisions,
-    editorial, galleys, install, issues, journals, member_admin, menus, notifications, payment_history,
+    discussions, editorial, galleys, install, issues, journals, member_admin, menus, notifications, payment_history,
     payment_refunds, paypal_checkout, production, publication_versions, publications, reader_subscriptions, reviews,
     search_index, session, submissions, subscription_checkout, subscription_plans, subscriptions, themes, usage,
 };
@@ -58,6 +58,9 @@ pub fn routes(route: &mut Router) {
             route.get("/admin/journals/{journal}/payments", payment_history::journal);
             route.get("/admin/journals/{id}/edit", catalog_admin::journal);
             route.put("/admin/journals/{id}", catalog_admin::update_journal);
+            route.get("/admin/journals/{journal}/review-forms", reviews::forms::index);
+            route.post("/admin/journals/{journal}/review-forms", reviews::forms::store);
+            route.put("/admin/journals/{journal}/review-forms/{form}", reviews::forms::update);
             route.delete("/admin/journals/{id}", catalog_admin::destroy_journal);
             route.post("/admin/journals/{id}/toggle-status", catalog_admin::toggle_journal);
             route.post("/admin/journals/{id}/logo", branding::upload_journal);
@@ -133,6 +136,44 @@ pub fn routes(route: &mut Router) {
             route.delete("/editor/issues/{issue}/manuscripts/{manuscript}", issues::unassign);
             route.get("/editor/manuscripts", editorial::index);
             route.get("/editor/manuscripts/{id}", editorial::show);
+            route.get("/editor/manuscripts/{id}/discussions", discussions::index);
+            route.get("/editor/manuscripts/{id}/discussions/{thread}", discussions::show);
+            route
+                .post("/editor/manuscripts/{id}/discussions", discussions::store)
+                .middleware(LimitUploads::megabytes(31));
+            route.put(
+                "/editor/manuscripts/{id}/discussions/{thread}/participants",
+                discussions::participants::update,
+            );
+            route
+                .get(
+                    "/editor/manuscripts/{id}/discussions/{thread}/attachments/{attachment}",
+                    discussions::attachments::show,
+                )
+                .middleware(CacheHeaders::new().private().no_store());
+            route
+                .post(
+                    "/editor/manuscripts/{id}/discussions/{thread}/replies",
+                    discussions::reply,
+                )
+                .middleware(LimitUploads::megabytes(31));
+            route.get("/author/manuscripts/{id}/discussions", discussions::index);
+            route.get("/author/manuscripts/{id}/discussions/{thread}", discussions::show);
+            route
+                .post("/author/manuscripts/{id}/discussions", discussions::store)
+                .middleware(LimitUploads::megabytes(31));
+            route
+                .get(
+                    "/author/manuscripts/{id}/discussions/{thread}/attachments/{attachment}",
+                    discussions::attachments::show,
+                )
+                .middleware(CacheHeaders::new().private().no_store());
+            route
+                .post(
+                    "/author/manuscripts/{id}/discussions/{thread}/replies",
+                    discussions::reply,
+                )
+                .middleware(LimitUploads::megabytes(31));
             route.get("/editor/manuscripts/{id}/download", editorial::download);
             route.post(
                 "/editor/manuscripts/{id}/start-copyediting",
@@ -204,11 +245,26 @@ pub fn routes(route: &mut Router) {
             route.get("/editor/manuscripts/{id}/assign-reviewers", reviews::assignments);
             route.post("/editor/manuscripts/{id}/assign-reviewers", reviews::assign);
             route.get("/editor/manuscripts/{id}/reviews", reviews::assignments);
+            route
+                .post("/editor/manuscripts/{id}/review-rounds", reviews::rounds::store)
+                .middleware(LimitUploads::megabytes(51));
+            route.get(
+                "/editor/manuscripts/{id}/review-rounds/{round}/download",
+                reviews::rounds::download,
+            );
+            route.get(
+                "/editor/manuscripts/{id}/review-rounds/{round}/files/{position}",
+                reviews::files::show,
+            );
             route.get("/reviewer", reviews::index);
             route.get("/reviewer/reviews", reviews::index);
             route.get("/reviewer/reviews/history", reviews::history);
             route.get("/reviewer/reviews/{id}", reviews::show);
             route.get("/reviewer/reviews/{id}/download", reviews::download);
+            route.get(
+                "/reviewer/reviews/{id}/files/{position}",
+                reviews::files::show_for_reviewer,
+            );
             route.post("/reviewer/reviews/{id}/accept", reviews::accept);
             route.post("/reviewer/reviews/{id}/decline", reviews::decline);
             route.post("/reviewer/reviews/{id}/save-draft", reviews::draft);

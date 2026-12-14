@@ -4,7 +4,7 @@ use laravel::prelude::*;
 use laravel::str::Str;
 use serde::Serialize;
 
-use super::{administration, branding};
+use super::{administration, branding, reviews::DEFAULT_MODE};
 use crate::models::{User, UserPolicy};
 
 #[derive(db::FromRow, Serialize)]
@@ -32,6 +32,8 @@ struct Journal {
     eissn: Option<String>,
     submission_guidelines: Option<String>,
     review_policy: Option<String>,
+    review_mode: String,
+    review_reminders: bool,
     publication_frequency: Option<String>,
     is_active: bool,
 }
@@ -83,6 +85,9 @@ pub struct JournalFields {
     eissn: Option<String>,
     submission_guidelines: Option<String>,
     review_policy: Option<String>,
+    #[validate(one_of("double_anonymous", "single_anonymous", "open"))]
+    review_mode: Option<String>,
+    review_reminders: Option<bool>,
     #[validate(max_length(100))]
     publication_frequency: Option<String>,
     is_active: Option<bool>,
@@ -251,6 +256,7 @@ pub async fn store_journal(user: Authenticated<User>, Valid(form): Valid<Journal
         institution_id: institution, name: &form.name, slug: slug, abbreviation: form.abbreviation.as_deref(),
         description: form.description.as_deref(), issn: form.issn.as_deref(), eissn: form.eissn.as_deref(),
         submission_guidelines: form.submission_guidelines.as_deref(), review_policy: form.review_policy.as_deref(),
+        review_mode: form.review_mode.as_deref().unwrap_or(DEFAULT_MODE), review_reminders: form.review_reminders.unwrap_or(false),
         publication_frequency: form.publication_frequency.as_deref(), is_active: form.is_active.unwrap_or(true),
         created_at: now, updated_at: now,
     }, "id").await?;
@@ -282,6 +288,8 @@ pub async fn update_journal(
         institution_id: institution_id, name: &form.name, abbreviation: form.abbreviation.as_deref(),
         description: form.description.as_deref(), issn: form.issn.as_deref(), eissn: form.eissn.as_deref(),
         submission_guidelines: form.submission_guidelines.as_deref(), review_policy: form.review_policy.as_deref(),
+        review_mode: form.review_mode.as_deref().unwrap_or(&existing.review_mode),
+        review_reminders: form.review_reminders.unwrap_or(existing.review_reminders),
         publication_frequency: form.publication_frequency.as_deref(), is_active: form.is_active.unwrap_or(existing.is_active),
         updated_at: laravel::now().timestamp(),
     }).await?;
@@ -412,6 +420,8 @@ fn journal_details() -> db::Builder {
         "eissn",
         "submission_guidelines",
         "review_policy",
+        "review_mode",
+        "review_reminders",
         "publication_frequency",
         "is_active",
     ])

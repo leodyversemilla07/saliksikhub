@@ -1,9 +1,10 @@
-import { Form, Link } from '@inertiajs/react';
+import { Form } from '@inertiajs/react';
 import AccountField from '@/components/AccountField';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import JournalLayout, { PageNavigation, type Journal } from '@/layouts/JournalLayout';
+import EditorialWorkspace, { type EditorialSubmission } from '@/layouts/EditorialWorkspace';
+import { PageNavigation, type Journal } from '@/layouts/JournalLayout';
 
 type Metadata = {
     title: string | null;
@@ -46,7 +47,7 @@ export default function PublicationVersions({
     lastPage,
 }: {
     journal: Journal;
-    manuscript: Metadata & { id: number; title: string };
+    manuscript: Metadata & EditorialSubmission;
     versions: Version[];
     galleys: Galley[];
     currentVersion: number | null;
@@ -58,18 +59,13 @@ export default function PublicationVersions({
     const manuscriptUrl = `/editor/manuscripts/${manuscript.id}`;
     const versionsUrl = `${manuscriptUrl}/versions`;
     return (
-        <JournalLayout journal={journal} title="Publication versions">
+        <EditorialWorkspace
+            journal={journal}
+            manuscript={manuscript}
+            section="publication"
+            title="Publication versions"
+        >
             <div className="grid max-w-3xl gap-6">
-                <Link
-                    href={firstRelease ? `${manuscriptUrl}/prepare-publication` : manuscriptUrl}
-                    className="w-fit text-sm underline"
-                >
-                    {firstRelease ? 'Back to publication preparation' : 'Back to manuscript'}
-                </Link>
-                <div>
-                    <h1 className="font-serif text-4xl">Publication versions</h1>
-                    <p className="mt-2 text-muted-foreground">{manuscript.title}</p>
-                </div>
                 {firstRelease
                     ? currentVersion === null && (
                           <Form action={`${versionsUrl}/initial`} method="post">
@@ -206,7 +202,7 @@ export default function PublicationVersions({
                 })}
                 <PageNavigation page={page} lastPage={lastPage} url={(number) => `${versionsUrl}?page=${number}`} />
             </div>
-        </JournalLayout>
+        </EditorialWorkspace>
     );
 }
 

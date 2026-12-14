@@ -256,9 +256,16 @@ fn action_url(data: &Value) -> Option<String> {
     data["action_url"]
         .as_str()
         .filter(|url| {
-            ["/author/manuscripts/", "/editor/manuscripts/", "/reviewer/reviews/"]
+            let standard = ["/author/manuscripts/", "/editor/manuscripts/", "/reviewer/reviews/"]
                 .iter()
-                .any(|prefix| url.strip_prefix(prefix).is_some_and(|id| id.parse::<u64>().is_ok()))
+                .any(|prefix| url.strip_prefix(prefix).is_some_and(|id| id.parse::<u64>().is_ok()));
+            standard
+                || (data["type"].as_str() == Some("stage_discussion")
+                    && ["/author/manuscripts/", "/editor/manuscripts/"].iter().any(|prefix| {
+                        url.strip_prefix(prefix)
+                            .and_then(|path| path.split_once("/discussions/"))
+                            .is_some_and(|(id, thread)| id.parse::<u64>().is_ok() && thread.parse::<u64>().is_ok())
+                    }))
         })
         .map(str::to_owned)
 }

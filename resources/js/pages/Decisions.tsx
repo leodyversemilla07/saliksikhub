@@ -1,9 +1,10 @@
-import { Form, Link } from '@inertiajs/react';
+import { Form } from '@inertiajs/react';
 import AccountField from '@/components/AccountField';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
+import EditorialWorkspace, { type EditorialSubmission } from '@/layouts/EditorialWorkspace';
+import type { Journal } from '@/layouts/JournalLayout';
 
 export type Decision = {
     id: number;
@@ -20,17 +21,13 @@ export default function Decisions({
     canDecide,
 }: {
     journal: Journal;
-    manuscript: { id: number; title: string };
+    manuscript: EditorialSubmission;
     decisions: Decision[];
     canDecide: boolean;
 }) {
     const path = `/editor/manuscripts/${manuscript.id}`;
     return (
-        <JournalLayout journal={journal} title="Editorial decisions">
-            <Link href={path} className="text-sm underline">
-                {manuscript.title}
-            </Link>
-            <h1 className="mb-8 mt-4 font-serif text-5xl">Editorial decisions</h1>
+        <EditorialWorkspace journal={journal} manuscript={manuscript} section="decisions" title="Editorial decisions">
             {canDecide && (
                 <Form action={`${path}/decision`} method="post" className="mb-10 grid max-w-xl gap-5">
                     {({ processing, errors }) => (
@@ -84,7 +81,7 @@ export default function Decisions({
                 </Form>
             )}
             <DecisionList decisions={decisions} />
-        </JournalLayout>
+        </EditorialWorkspace>
     );
 }
 

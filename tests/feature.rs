@@ -478,12 +478,25 @@ async fn screening_is_journal_scoped_and_cannot_reapply_a_transition(app: Applic
 }
 
 #[laravel::test]
-async fn assigned_reviewers_can_complete_a_report_without_exposing_it_to_the_author(
+async fn reviewers_only_access_files_for_their_round_and_authors_can_submit_revisions(
     app: Application,
 ) -> laravel::Result<()> {
+    use laravel::db::col;
+    use laravel::http::client::Attachment;
     use laravel::model::create;
+    use laravel::storage;
 
+    let _disk = storage::fake("local")?;
+    let original = "%PDF-1.4\nRound one\n%%EOF";
+    let revised = "%PDF-1.4\nRound two\n%%EOF";
+    let anonymized = "%PDF-1.4\nAnonymized round two\n%%EOF";
+    let diagram = "%PDF-1.4\nStudy diagram\n%%EOF";
+    let appendix = "%PDF-1.4\nStudy appendix\n%%EOF";
+    storage::disk("local")?
+        .put("manuscripts/round-one.pdf", original)
+        .await?;
     let journal = journal("primary").await?;
+    let second_journal = self::journal("secondary").await?;
     let author = User::factory().create().await?;
     let editor = User::factory().create().await?;
     let reviewer = create!(User {
@@ -507,11 +520,13 @@ async fn assigned_reviewers_can_complete_a_report_without_exposing_it_to_the_aut
             values! { journal_id: journal, user_id: editor.id, role: "managing_editor" },
             values! { journal_id: journal, user_id: reviewer.id, role: "reviewer" },
             values! { journal_id: journal, user_id: other_reviewer.id, role: "reviewer" },
+            values! { journal_id: second_journal, user_id: editor.id, role: "managing_editor" },
+            values! { journal_id: second_journal, user_id: reviewer.id, role: "reviewer" },
         ])
         .await?;
     let manuscript = db::table("manuscripts").insert_get_id(values! {
         journal_id: journal, user_id: author.id, title: "Private research manuscript", abstract: "Study abstract",
-        keywords: "research", authors: "A. Santos", status: "under_review",
+        keywords: "research", authors: "A. Santos", status: "under_review", manuscript_path: "manuscripts/round-one.pdf",
     }, "id").await?;
     let assignments = format!("/editor/manuscripts/{manuscript}/assign-reviewers");
     app.post(&assignments)
@@ -556,6 +571,10 @@ async fn assigned_reviewers_can_complete_a_report_without_exposing_it_to_the_aut
         ("significance_rating", "8"),
     ];
     app.get(&path).acting_as(&other_reviewer).await.assert_status(404);
+    app.get(format!("{path}/download"))
+        .acting_as(&reviewer)
+        .await
+        .assert_status(404);
     app.get(&path)
         .acting_as(&reviewer)
         .await
@@ -563,7 +582,8 @@ async fn assigned_reviewers_can_complete_a_report_without_exposing_it_to_the_aut
         .assert_inertia()
         .component("Review")
         .equals("review.status", "invited")
-        .missing("review.authors");
+        .equals("review.review_mode", "single_anonymous")
+        .equals("review.authors", "A. Santos");
     app.post(format!("{path}/submit"))
         .acting_as(&reviewer)
         .form(report)
@@ -573,6 +593,14 @@ async fn assigned_reviewers_can_complete_a_report_without_exposing_it_to_the_aut
         .acting_as(&reviewer)
         .await
         .assert_redirect_to(&path);
+    assert_eq!(
+        app.get(format!("{path}/download"))
+            .acting_as(&reviewer)
+            .await
+            .assert_ok()
+            .text(),
+        original
+    );
     app.post(format!("{path}/save-draft"))
         .acting_as(&reviewer)
         .form([("quality_rating", "7")])
@@ -602,6 +630,760 @@ async fn assigned_reviewers_can_complete_a_report_without_exposing_it_to_the_aut
         .assert_inertia()
         .component("ReviewAssignments")
         .equals("reviews.0.confidential_comments", "Confidential assessment");
+
+    let workspace = format!("/editor/manuscripts/{manuscript}");
+    let author_path = format!("/author/manuscripts/{manuscript}");
+    let round_path = format!("{workspace}/review-rounds");
+    app.put(format!("/admin/journals/{journal}"))
+        .acting_as(&editor)
+        .form([
+            ("name", "Primary"),
+            ("review_mode", "double_anonymous"),
+            ("review_reminders", "1"),
+        ])
+        .await
+        .assert_redirect();
+    app.get(format!("/admin/journals/{journal}/edit"))
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("record.review_mode", "double_anonymous")
+        .equals("record.review_reminders", true);
+    app.get(&path)
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("review.review_mode", "single_anonymous");
+    let next_round = [("review_round", "2")];
+    app.post(&round_path)
+        .acting_as(&editor)
+        .form(next_round)
+        .await
+        .assert_invalid(&["review_round"]);
+    app.post(format!("{workspace}/decision"))
+        .acting_as(&editor)
+        .form([
+            ("decision", "minor_revision"),
+            ("comments", "Please address the requested clarification."),
+        ])
+        .await
+        .assert_redirect();
+    app.post(format!("{author_path}/revision"))
+        .acting_as(&author)
+        .form([(
+            "revision_comments",
+            "I clarified the selection criteria and updated the diagram.",
+        )])
+        .attach(
+            "revised_manuscript",
+            Attachment::from_data(revised.as_bytes().to_vec(), "revision.pdf"),
+        )
+        .await
+        .assert_redirect_to(&author_path);
+    app.assert_database_has(
+        "manuscripts",
+        json!({ "id": manuscript, "status": "revision_submitted" }),
+    )
+    .await;
+    app.get(format!("{path}/download"))
+        .acting_as(&reviewer)
+        .with_session(json!({ "selected_journal_id": second_journal }))
+        .await
+        .assert_status(404);
+    app.post(&round_path)
+        .acting_as(&editor)
+        .with_session(json!({ "selected_journal_id": second_journal }))
+        .form(next_round)
+        .await
+        .assert_status(404);
+    assert_eq!(
+        app.get(format!("{path}/download"))
+            .acting_as(&reviewer)
+            .await
+            .assert_ok()
+            .text(),
+        original
+    );
+
+    app.post(&round_path)
+        .form(next_round)
+        .await
+        .assert_redirect_to("/login");
+    app.post(&round_path)
+        .acting_as(&reviewer)
+        .form(next_round)
+        .await
+        .assert_status(403);
+    app.post(&round_path)
+        .acting_as(&editor)
+        .form([("review_round", "2"), ("review_mode", "single_anonymous")])
+        .await
+        .assert_invalid(&["review_mode"]);
+    app.post(&round_path)
+        .acting_as(&editor)
+        .form(next_round)
+        .await
+        .assert_invalid(&["anonymized_manuscript"]);
+    app.post(&round_path)
+        .acting_as(&editor)
+        .form(next_round)
+        .attach(
+            "anonymized_manuscript",
+            Attachment::from_data("Plain text", "invalid.pdf"),
+        )
+        .await
+        .assert_invalid(&["anonymized_manuscript"]);
+    app.post(&round_path)
+        .acting_as(&editor)
+        .form(next_round)
+        .attach("supplements[]", Attachment::from_data("Plain text", "invalid.pdf"))
+        .await
+        .assert_invalid(&["supplements"]);
+    app.assert_database_count("review_rounds", 1).await;
+    app.post(&round_path)
+        .acting_as(&editor)
+        .form(next_round)
+        .attach(
+            "anonymized_manuscript",
+            Attachment::from_data(anonymized.as_bytes(), "Author anonymized.pdf"),
+        )
+        .attach(
+            "supplements[]",
+            Attachment::from_data(diagram.as_bytes(), "Author diagram.pdf"),
+        )
+        .attach(
+            "supplements[]",
+            Attachment::from_data(appendix.as_bytes(), "Author appendix.pdf"),
+        )
+        .await
+        .assert_redirect_to(format!("{workspace}/reviews"));
+    app.post(&round_path)
+        .acting_as(&editor)
+        .form(next_round)
+        .attach(
+            "anonymized_manuscript",
+            Attachment::from_data(revised.as_bytes(), "Replacement.pdf"),
+        )
+        .await
+        .assert_redirect();
+    app.assert_database_count("review_rounds", 2).await;
+    app.assert_database_count("review_round_files", 2).await;
+    app.get(format!("{workspace}/reviews"))
+        .acting_as(&editor)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("activeRound", 2)
+        .equals("rounds.0.has_file", true)
+        .equals("rounds.0.anonymized", true)
+        .equals("supplements.0.name", "supplement-1.pdf")
+        .equals("supplements.1.name", "supplement-2.pdf")
+        .missing("supplements.0.path");
+    assert_eq!(
+        app.get(format!("{round_path}/1/download"))
+            .acting_as(&editor)
+            .await
+            .assert_ok()
+            .text(),
+        original
+    );
+    app.get(format!("{round_path}/2/download"))
+        .acting_as(&reviewer)
+        .await
+        .assert_status(403);
+    let editor_supplement = format!("{round_path}/2/files/1");
+    assert_eq!(
+        app.get(&editor_supplement).acting_as(&editor).await.assert_ok().text(),
+        diagram
+    );
+    app.get(&editor_supplement)
+        .acting_as(&editor)
+        .with_session(json!({ "selected_journal_id": second_journal }))
+        .await
+        .assert_status(404);
+    app.get(&editor_supplement).acting_as(&author).await.assert_status(403);
+
+    let invitation = json!({
+        "reviewer_ids": [other_reviewer.id], "response_due_date": "2099-02-02", "due_date": "2099-02-12", "review_round": 2,
+    });
+    let mut stale = invitation.clone();
+    stale["review_round"] = json!(1);
+    app.post(&assignments)
+        .acting_as(&editor)
+        .json(stale)
+        .await
+        .assert_invalid(&["review_round"]);
+    let mut invalid_date = invitation.clone();
+    invalid_date["response_due_date"] = json!("2099-02-15");
+    app.post(&assignments)
+        .acting_as(&editor)
+        .json(invalid_date)
+        .await
+        .assert_invalid(&["response_due_date"]);
+    app.post(&assignments)
+        .acting_as(&editor)
+        .json(invitation)
+        .await
+        .assert_redirect();
+    let next_review: i64 = db::table("reviews")
+        .filter(col("reviewer_id").eq(other_reviewer.id))
+        .value("id")
+        .await?
+        .unwrap();
+    let next_path = format!("/reviewer/reviews/{next_review}");
+    let supplement = format!("{next_path}/files/1");
+    app.get(&next_path)
+        .acting_as(&other_reviewer)
+        .await
+        .assert_inertia()
+        .equals("review.review_round", 2)
+        .equals("review.review_mode", "double_anonymous")
+        .missing("review.authors")
+        .equals("supplements", json!([]));
+    app.get(&supplement).acting_as(&other_reviewer).await.assert_status(404);
+    app.post(format!("{next_path}/accept"))
+        .acting_as(&other_reviewer)
+        .await
+        .assert_redirect();
+    assert_eq!(
+        app.get(format!("{next_path}/download"))
+            .acting_as(&other_reviewer)
+            .await
+            .assert_ok()
+            .text(),
+        anonymized
+    );
+    app.get(&next_path)
+        .acting_as(&other_reviewer)
+        .await
+        .assert_inertia()
+        .equals("supplements.0.name", "supplement-1.pdf")
+        .missing("supplements.0.path");
+    assert_eq!(
+        app.get(&supplement).acting_as(&other_reviewer).await.assert_ok().text(),
+        diagram
+    );
+    assert_eq!(
+        app.get(format!("{next_path}/files/2"))
+            .acting_as(&other_reviewer)
+            .await
+            .assert_ok()
+            .text(),
+        appendix
+    );
+    app.get(&supplement).acting_as(&reviewer).await.assert_status(404);
+    app.get(format!("{path}/files/1"))
+        .acting_as(&reviewer)
+        .await
+        .assert_status(404);
+    app.get(format!("{next_path}/download"))
+        .acting_as(&reviewer)
+        .await
+        .assert_status(404);
+    app.get(format!("{path}/download"))
+        .acting_as(&other_reviewer)
+        .await
+        .assert_status(404);
+    app.post(format!("{workspace}/decision"))
+        .acting_as(&editor)
+        .form([
+            ("decision", "accept"),
+            ("comments", "The revised manuscript addresses the remaining issues."),
+        ])
+        .await
+        .assert_redirect();
+    app.assert_database_has("reviews", json!({ "id": next_review, "status": "cancelled" }))
+        .await;
+    app.get(format!("{next_path}/download"))
+        .acting_as(&other_reviewer)
+        .await
+        .assert_status(404);
+    app.get(&supplement).acting_as(&other_reviewer).await.assert_status(404);
+    assert_eq!(
+        app.get(format!("{path}/download"))
+            .acting_as(&reviewer)
+            .await
+            .assert_ok()
+            .text(),
+        original
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn review_forms_are_journal_scoped_and_rounds_keep_their_questions(app: Application) -> laravel::Result<()> {
+    use laravel::db::col;
+
+    let journal_id = journal("forms").await?;
+    let other_journal = journal("unrelated-forms").await?;
+    let editor = cms_editor(journal_id).await?;
+    let author = User::factory().create().await?;
+    let reviewer = User::factory().create().await?;
+    db::table("journal_user")
+        .insert(values! { journal_id: journal_id, user_id: reviewer.id, role: "reviewer" })
+        .await?;
+
+    let forms = format!("/admin/journals/{journal_id}/review-forms");
+    let template = json!({
+        "title": "Methods checklist", "questions": [{"prompt":"Are the methods reproducible?", "required":true}], "is_active":true,
+    });
+    app.post(format!("/admin/journals/{other_journal}/review-forms"))
+        .acting_as(&editor)
+        .json(template.clone())
+        .await
+        .assert_status(404);
+    app.post(&forms)
+        .acting_as(&editor)
+        .json(template)
+        .await
+        .assert_redirect();
+    let form_id: i64 = db::table("journal_review_forms").value("id").await?.unwrap();
+    let other_form = db::table("journal_review_forms")
+        .insert_get_id(
+            values! {
+                journal_id: other_journal, title: "Other journal form", questions: db::Value::json(json!([])),
+            },
+            "id",
+        )
+        .await?;
+
+    let manuscript = db::table("manuscripts").insert_get_id(values! {
+        journal_id: journal_id, user_id: author.id, title: "A manuscript to review", abstract: "Study abstract",
+        keywords: "methods", authors: "A. Santos", status: "under_review", manuscript_path: "manuscripts/study.pdf",
+    }, "id").await?;
+    let workspace = format!("/editor/manuscripts/{manuscript}");
+    app.post(format!("{workspace}/review-rounds"))
+        .acting_as(&editor)
+        .json(json!({"review_round": 1,"review_form_id": other_form}))
+        .await
+        .assert_invalid(&["review_form_id"]);
+    app.post(format!("{workspace}/review-rounds"))
+        .acting_as(&editor)
+        .json(json!({"review_round": 1,"review_form_id": form_id}))
+        .await
+        .assert_redirect();
+    app.put(format!("{forms}/{form_id}"))
+        .acting_as(&editor)
+        .json(json!({
+            "title": "Updated checklist", "questions": [{"prompt":"New prompt", "required":false}], "is_active":false,
+        }))
+        .await
+        .assert_redirect();
+    app.post(format!("{workspace}/assign-reviewers"))
+        .acting_as(&editor)
+        .json(json!({"review_round": 1,"reviewer_ids": [reviewer.id], "due_date": "2099-02-01"}))
+        .await
+        .assert_redirect();
+
+    let review_id: i64 = db::table("reviews")
+        .filter(col("manuscript_id").eq(manuscript))
+        .value("id")
+        .await?
+        .unwrap();
+    let review = format!("/reviewer/reviews/{review_id}");
+    app.post(format!("{review}/accept"))
+        .acting_as(&reviewer)
+        .await
+        .assert_redirect();
+    app.get(&review)
+        .acting_as(&reviewer)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("review.review_form.title", "Methods checklist")
+        .equals("review.review_form.questions.0.prompt", "Are the methods reproducible?");
+    let report = json!({
+        "recommendation": "accept",
+        "author_comments": "The study has addressed the main concerns and the findings are suitable for publication after the standard editorial checks.",
+        "quality_rating": 8, "originality_rating": 8, "methodology_rating": 9, "significance_rating": 8,
+    });
+    app.post(format!("{review}/submit"))
+        .acting_as(&reviewer)
+        .json(report.clone())
+        .await
+        .assert_invalid(&["form_answers.q0"]);
+    app.post(format!("{review}/save-draft"))
+        .acting_as(&reviewer)
+        .json(json!({"form_answers":{"q9":"Unknown question"}}))
+        .await
+        .assert_invalid(&["form_answers"]);
+    let answer = "The protocol and source data are documented.";
+    app.post(format!("{review}/save-draft"))
+        .acting_as(&reviewer)
+        .json(json!({"form_answers":{"q0":answer}}))
+        .await
+        .assert_redirect_to(&review);
+    app.get(&review)
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("review.form_answers.q0", answer);
+    app.get(format!("{workspace}/reviews"))
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("reviews.0.form_answers", serde_json::Value::Null);
+    let mut report = report;
+    report["form_answers"] = json!({ "q0": answer });
+    app.post(format!("{review}/submit"))
+        .acting_as(&reviewer)
+        .json(report)
+        .await
+        .assert_redirect_to("/reviewer/reviews/history");
+    app.get(format!("{workspace}/reviews"))
+        .acting_as(&editor)
+        .await
+        .assert_inertia()
+        .equals("reviews.0.form_answers.q0", answer);
+    app.get(format!("/author/manuscripts/{manuscript}"))
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_dont_see(answer);
+    Ok(())
+}
+
+#[laravel::test]
+async fn stage_discussions_keep_private_threads_and_replies_scoped_to_the_manuscript(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::db::col;
+
+    let primary = journal("discussions").await?;
+    let secondary = journal("other-discussions").await?;
+    let editor = cms_editor(primary).await?;
+    let author = User::factory().create().await?;
+    let unrelated = User::factory().create().await?;
+    db::table("journal_user")
+        .insert(values! { journal_id: secondary, user_id: editor.id, role: "managing_editor" })
+        .await?;
+    let manuscript = db::table("manuscripts").insert_get_id(values! {
+        journal_id: primary, user_id: author.id, title: "A manuscript under discussion", abstract: "Study abstract",
+        keywords: "methods", authors: "A. Santos", status: "under_review",
+    }, "id").await?;
+    let editor_path = format!("/editor/manuscripts/{manuscript}/discussions");
+    let author_path = format!("/author/manuscripts/{manuscript}/discussions");
+    app.post(&editor_path)
+        .acting_as(&editor)
+        .form([
+            ("stage", "production"),
+            ("audience", "editorial"),
+            ("subject", "Future stage"),
+            ("body", "This stage is unavailable."),
+        ])
+        .await
+        .assert_invalid(&["stage"]);
+    app.post(&editor_path)
+        .acting_as(&editor)
+        .form([
+            ("stage", "review"),
+            ("audience", "editorial"),
+            ("subject", "Private review discussion"),
+            ("body", "Discuss the editorial plan."),
+        ])
+        .await
+        .assert_redirect();
+    let secret: i64 = db::table("manuscript_discussions")
+        .filter(col("audience").eq("editorial"))
+        .value("id")
+        .await?
+        .unwrap();
+    app.post(&author_path)
+        .acting_as(&author)
+        .form([
+            ("stage", "review"),
+            ("audience", "shared"),
+            ("subject", "Data availability"),
+            ("body", "May I send an updated data statement?"),
+        ])
+        .await
+        .assert_redirect();
+    let shared: i64 = db::table("manuscript_discussions")
+        .filter(col("audience").eq("shared"))
+        .value("id")
+        .await?
+        .unwrap();
+    app.get(&author_path)
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("discussions.0.subject", "Data availability")
+        .missing("discussions.1");
+    app.get(format!("{author_path}/{secret}"))
+        .acting_as(&author)
+        .await
+        .assert_status(404);
+    app.post(format!("{author_path}/{secret}/replies"))
+        .acting_as(&author)
+        .form([("body", "Attempted private reply")])
+        .await
+        .assert_status(404);
+    app.get(format!("{author_path}/{shared}"))
+        .acting_as(&unrelated)
+        .await
+        .assert_status(404);
+    app.get(format!("{editor_path}/{shared}"))
+        .acting_as(&editor)
+        .with_session(json!({"selected_journal_id": secondary}))
+        .await
+        .assert_status(404);
+    app.post(format!("{editor_path}/{shared}/replies"))
+        .acting_as(&editor)
+        .form([("body", "Please include that statement with your revision.")])
+        .await
+        .assert_redirect();
+    app.get(format!("{author_path}/{shared}"))
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("messages.0.sender_role", "author")
+        .equals("messages.1.body", "Please include that statement with your revision.");
+    app.assert_database_count("manuscript_discussion_messages", 3).await;
+    app.assert_database_has(
+        "notifications",
+        json!({"notifiable_id": author.id, "type": "stage_discussion"}),
+    )
+    .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn discussion_attachments_follow_selected_participants_and_author_visibility(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::db::col;
+    use laravel::http::client::Attachment;
+    use laravel::storage;
+
+    let _disk = storage::fake("local")?;
+    let journal_id = journal("discussion-files").await?;
+    let other_journal = journal("other-discussion-files").await?;
+    let manager = cms_editor(journal_id).await?;
+    let author = User::factory().create().await?;
+    let creator = User::factory().create().await?;
+    let invited = User::factory().create().await?;
+    let replacement = User::factory().create().await?;
+    let outside = User::factory().create().await?;
+    db::table("journal_user")
+        .insert([
+            values! { journal_id: journal_id, user_id: creator.id, role: "associate_editor" },
+            values! { journal_id: journal_id, user_id: invited.id, role: "associate_editor" },
+            values! { journal_id: journal_id, user_id: replacement.id, role: "language_editor" },
+            values! { journal_id: other_journal, user_id: outside.id, role: "associate_editor" },
+            values! { journal_id: other_journal, user_id: manager.id, role: "managing_editor" },
+        ])
+        .await?;
+    let manuscript = db::table("manuscripts")
+        .insert_get_id(
+            values! {
+                journal_id: journal_id, user_id: author.id, title: "Discussion files", abstract: "Study abstract",
+                keywords: "methods", authors: "A. Santos", status: "under_review",
+            },
+            "id",
+        )
+        .await?;
+    let editor_path = format!("/editor/manuscripts/{manuscript}/discussions");
+    let author_path = format!("/author/manuscripts/{manuscript}/discussions");
+    app.post(&editor_path)
+        .acting_as(&creator)
+        .json(json!({"stage":"review","audience":"editorial","subject":"Private planning","body":"Editorial notes","participant_ids":[outside.id]}))
+        .await
+        .assert_invalid(&["participant_ids"]);
+    let pdf = "%PDF-1.7\nConfidential editorial notes\n%%EOF";
+    let invited_id = invited.id.to_string();
+    app.post(&editor_path)
+        .acting_as(&creator)
+        .form([
+            ("stage", "review"),
+            ("audience", "editorial"),
+            ("subject", "Private planning"),
+            ("body", "Editorial notes"),
+            ("participant_ids[]", invited_id.as_str()),
+        ])
+        .attach("attachments[]", Attachment::from_data(pdf, "Editorial notes.pdf"))
+        .await
+        .assert_redirect();
+    let thread: i64 = db::table("manuscript_discussions").value("id").await?.unwrap();
+    let file: i64 = db::table("manuscript_discussion_attachments")
+        .value("id")
+        .await?
+        .unwrap();
+    let thread_path = format!("{editor_path}/{thread}");
+    let download = format!("{thread_path}/attachments/{file}");
+    app.get(&thread_path)
+        .acting_as(&invited)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("attachments.0.name", "Editorial notes.pdf")
+        .missing("attachments.0.path");
+    let notice: String = db::table("notifications")
+        .filter(col("notifiable_id").eq(invited.id))
+        .value("id")
+        .await?
+        .unwrap();
+    app.post(format!("/notifications/{notice}/open"))
+        .acting_as(&invited)
+        .await
+        .assert_redirect_to(&thread_path);
+    app.get(&editor_path)
+        .acting_as(&replacement)
+        .await
+        .assert_inertia()
+        .missing("discussions.0");
+    app.get(&download).acting_as(&replacement).await.assert_status(404);
+    app.get(format!("{author_path}/{thread}/attachments/{file}"))
+        .acting_as(&author)
+        .await
+        .assert_status(404);
+    app.get(&download)
+        .acting_as(&manager)
+        .with_session(json!({"selected_journal_id": other_journal}))
+        .await
+        .assert_status(404);
+    let in_scope = app.get(&download).acting_as(&invited).await;
+    in_scope
+        .assert_ok()
+        .assert_header("content-disposition", "attachment; filename=\"Editorial notes.pdf\"");
+    in_scope.assert_header("cache-control", "private, no-store");
+    assert_eq!(in_scope.text(), pdf);
+
+    let roster = format!("{thread_path}/participants");
+    app.put(&roster)
+        .acting_as(&invited)
+        .json(json!({"participant_ids":[replacement.id]}))
+        .await
+        .assert_status(403);
+    app.put(&roster)
+        .acting_as(&manager)
+        .json(json!({"participant_ids":[replacement.id]}))
+        .await
+        .assert_redirect_to(&thread_path);
+    app.get(&download).acting_as(&invited).await.assert_status(404);
+    app.post(format!("{thread_path}/replies"))
+        .acting_as(&invited)
+        .form([("body", "Removed participant")])
+        .await
+        .assert_status(404);
+    assert_eq!(app.get(&download).acting_as(&replacement).await.assert_ok().text(), pdf);
+    app.get(&download).acting_as(&creator).await.assert_ok();
+
+    app.post(&author_path)
+        .acting_as(&author)
+        .form([
+            ("stage", "review"),
+            ("audience", "shared"),
+            ("subject", "Author data"),
+            ("body", "Can I update the appendix?"),
+        ])
+        .await
+        .assert_redirect();
+    let shared: i64 = db::table("manuscript_discussions")
+        .filter(col("audience").eq("shared"))
+        .value("id")
+        .await?
+        .unwrap();
+    let public_to_author = "%PDF-1.7\nUpdated author appendix\n%%EOF";
+    app.post(format!("{author_path}/{shared}/replies"))
+        .acting_as(&author)
+        .form([("body", "Here is the updated appendix.")])
+        .attach("attachments[]", Attachment::from_data("plain text", "Mistyped.pdf"))
+        .await
+        .assert_invalid(&["attachments"]);
+    app.post(format!("{author_path}/{shared}/replies"))
+        .acting_as(&author)
+        .form([("body", "Here is the updated appendix.")])
+        .attach(
+            "attachments[]",
+            Attachment::from_data(public_to_author, "Author appendix.pdf"),
+        )
+        .await
+        .assert_redirect();
+    let shared_file: i64 = db::table("manuscript_discussion_attachments")
+        .filter(col("id").ne(file))
+        .value("id")
+        .await?
+        .unwrap();
+    app.get(format!("{editor_path}/{shared}/attachments/{file}"))
+        .acting_as(&manager)
+        .await
+        .assert_status(404);
+    assert_eq!(
+        app.get(format!("{author_path}/{shared}/attachments/{shared_file}"))
+            .acting_as(&author)
+            .await
+            .assert_ok()
+            .text(),
+        public_to_author
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn open_reviews_disclose_completed_reviewers_to_the_author_at_round_close(
+    app: Application,
+) -> laravel::Result<()> {
+    let journal = journal("open-review").await?;
+    let editor = cms_editor(journal).await?;
+    let author = User::factory().create().await?;
+    let reviewer = User::factory().create().await?;
+    db::table("journal_user")
+        .insert(values! { journal_id: journal, user_id: reviewer.id, role: "reviewer" })
+        .await?;
+    app.put(format!("/admin/journals/{journal}"))
+        .acting_as(&editor)
+        .form([("name", "Open review journal"), ("review_mode", "open")])
+        .await
+        .assert_redirect();
+    let manuscript = db::table("manuscripts").insert_get_id(values! {
+        journal_id: journal, user_id: author.id, title: "Privately reviewed study", abstract: "Study abstract",
+        keywords: "research", authors: "A. Santos", status: "under_review", manuscript_path: "manuscripts/study.pdf",
+    }, "id").await?;
+    let workspace = format!("/editor/manuscripts/{manuscript}");
+    app.post(format!("{workspace}/review-rounds"))
+        .acting_as(&editor)
+        .form([("review_round", "1")])
+        .await
+        .assert_redirect();
+    let review = db::table("reviews")
+        .insert_get_id(
+            values! {
+                manuscript_id: manuscript, review_round: 1, reviewer_id: reviewer.id, status: "completed",
+                review_submitted_at: laravel::now().timestamp(), confidential_comments: "Editor-only note",
+            },
+            "id",
+        )
+        .await?;
+    app.get(format!("/reviewer/reviews/{review}"))
+        .acting_as(&reviewer)
+        .await
+        .assert_inertia()
+        .equals("review.authors", "A. Santos")
+        .equals("review.review_mode", "open");
+    let submission = format!("/author/manuscripts/{manuscript}");
+    app.get(&submission)
+        .acting_as(&author)
+        .await
+        .assert_inertia()
+        .equals("openReviewers", json!([]));
+    app.post(format!("{workspace}/decision"))
+        .acting_as(&editor)
+        .form([
+            ("decision", "accept"),
+            ("comments", "We accept your manuscript after review."),
+        ])
+        .await
+        .assert_redirect();
+    app.get(&submission)
+        .acting_as(&author)
+        .await
+        .assert_ok()
+        .assert_dont_see("Editor-only note")
+        .assert_inertia()
+        .equals("openReviewers.0.name", &reviewer.name)
+        .equals("openReviewers.0.review_round", 1);
     Ok(())
 }
 
@@ -1269,9 +2051,7 @@ async fn queued_corrections_preserve_the_live_release_and_retractions_close_publ
 }
 
 #[laravel::test]
-async fn a_revision_preserves_history_and_returns_the_manuscript_to_submission(
-    app: Application,
-) -> laravel::Result<()> {
+async fn a_revision_preserves_history_and_returns_the_manuscript_to_review(app: Application) -> laravel::Result<()> {
     use laravel::http::client::Attachment;
     use laravel::storage;
 
@@ -1301,7 +2081,7 @@ async fn a_revision_preserves_history_and_returns_the_manuscript_to_submission(
         )
         .await
         .assert_redirect_to(format!("/author/manuscripts/{id}"));
-    app.assert_database_has("manuscripts", json!({ "id": id, "status": "submitted" }))
+    app.assert_database_has("manuscripts", json!({ "id": id, "status": "revision_submitted" }))
         .await;
     app.assert_database_has(
         "manuscript_revisions",

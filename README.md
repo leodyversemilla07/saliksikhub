@@ -54,11 +54,16 @@ URL and `APP_TRUSTED_PROXIES` to the proxy's comma-separated IP addresses or
 CIDR ranges. Laravel uses the trusted proxy's forwarded scheme and host for
 sign-in redirects and generated URLs. [Laravel for Rust trusted proxies](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/middleware.md)
 
-Run `cargo run -- schedule:work` in development to release scheduled versions
-and process subscription renewals and reminders.
+Run `cargo run -- schedule:work` in development to release scheduled versions,
+process subscription renewals, and deliver subscription and peer review reminders.
 In a self-hosted deployment, run `./saliksikhub schedule:run` every minute from
 the deployed app directory. Release dates use UTC. The next run processes
 overdue releases after downtime. [Laravel for Rust scheduler](https://docs.rs/crate/laravel-rust/0.3.0/source/docs/scheduling.md)
+
+In the journal's administration settings, select a review mode for new rounds and
+enable overdue review reminders if needed. Double-anonymous rounds require an
+editor-supplied anonymized manuscript. The scheduler checks hourly for overdue
+invitation responses and reports and sends one in-app reminder per deadline.
 
 ## Develop and verify
 

@@ -31,7 +31,7 @@ pub(super) struct Manuscript {
     authors: String,
     summary: String,
     keywords: String,
-    has_manuscript: bool,
+    pub(super) has_manuscript: bool,
 }
 
 #[laravel::query]
@@ -162,13 +162,8 @@ pub(super) async fn editing_journal(user: &User, request: &Request) -> laravel::
         return Ok(journal);
     }
 
-    let can_edit = db::table("journal_user")
-        .filter(
-            col("journal_id").eq(journal.id)
-                & col("user_id").eq(user.id)
-                & col("is_active").eq(true)
-                & col("role").is_in(EDITOR_ROLES),
-        )
+    let can_edit = memberships(journal.id)
+        .filter(col("user_id").eq(user.id))
         .exists()
         .await?;
     if !can_edit {
@@ -178,13 +173,18 @@ pub(super) async fn editing_journal(user: &User, request: &Request) -> laravel::
     Ok(journal)
 }
 
+pub(super) fn memberships(journal: i64) -> db::Builder {
+    db::table("journal_user")
+        .filter(col("journal_id").eq(journal) & col("is_active").eq(true) & col("role").is_in(EDITOR_ROLES))
+}
+
 pub(super) async fn manuscript(journal_id: i64, id: i64) -> laravel::Result<Manuscript> {
     journal_manuscripts(journal_id)
         .filter(col("id").eq(id))
         .select(["id", "title", "status", "authors", "keywords"])
         .add_select([
             col("abstract").alias("summary"),
-            db::raw!("manuscript_path IS NOT NULL").alias("has_manuscript"),
+            db::raw!("NULLIF(manuscript_path, '') IS NOT NULL").alias("has_manuscript"),
         ])
         .first()
         .await?

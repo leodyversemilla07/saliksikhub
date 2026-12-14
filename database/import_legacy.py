@@ -398,7 +398,7 @@ def import_rows(source, destination, legacy_zone, uploads, converter):
     if missing:
         raise ImportFailure("legacy schema is missing " + ", ".join(sorted(missing)))
     target_tables = tables(destination)
-    if missing := (set(TABLES) | {"user_two_factor", "article_usage"}) - target_tables:
+    if missing := (set(TABLES) | {"user_two_factor", "article_usage", "review_rounds"}) - target_tables:
         raise ImportFailure("Rust template needs migrations for " + ", ".join(sorted(missing)))
     for table in sorted(target_tables - {"migrations", "expertises"}):
         if count(destination, table):
@@ -467,6 +467,10 @@ def import_rows(source, destination, legacy_zone, uploads, converter):
             SELECT identified.journal_id FROM identified WHERE identified.payment_id = payments.id
         )
     """)
+    # Execute separately to avoid sqlite3.executescript committing the import transaction.
+    for statement in Path(__file__).with_name("legacy_review_rounds.sql").read_text(encoding="utf-8").split(";"):
+        if statement.strip():
+            destination.execute(statement)
     snapshots = link_publications(destination)
     if source_tables & LEGACY_USAGE_TABLES:
         imported["article_usage"] = import_usage(source, destination, source_tables, legacy_zone, omitted)

@@ -1,23 +1,14 @@
-import { Form, Link } from '@inertiajs/react';
+import { Form } from '@inertiajs/react';
 import AccountField from '@/components/AccountField';
 import { Button } from '@/components/ui/button';
-import JournalLayout, { type Journal } from '@/layouts/JournalLayout';
+import EditorialWorkspace, { type EditorialSubmission } from '@/layouts/EditorialWorkspace';
+import type { Journal } from '@/layouts/JournalLayout';
 
-export default function Screening({
-    journal,
-    manuscript,
-}: {
-    journal: Journal;
-    manuscript: { id: number; title: string };
-}) {
+export default function Screening({ journal, manuscript }: { journal: Journal; manuscript: EditorialSubmission }) {
     const url = `/editor/manuscripts/${manuscript.id}`;
 
     return (
-        <JournalLayout journal={journal} title="Initial screening">
-            <Link href={url} className="text-sm underline">
-                {manuscript.title}
-            </Link>
-            <h1 className="mb-8 mt-4 font-serif text-5xl">Initial screening</h1>
+        <EditorialWorkspace journal={journal} manuscript={manuscript} section="submission" title="Initial screening">
             <Form action={`${url}/initial-screening`} method="post" className="grid max-w-xl gap-5">
                 {({ errors, processing }) => (
                     <>
@@ -69,6 +60,6 @@ export default function Screening({
                     </>
                 )}
             </Form>
-        </JournalLayout>
+        </EditorialWorkspace>
     );
 }

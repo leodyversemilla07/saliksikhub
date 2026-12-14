@@ -6,6 +6,7 @@ pub mod catalog_admin;
 pub mod checkout;
 pub mod cms_admin;
 pub mod decisions;
+pub mod discussions;
 pub mod editorial;
 pub mod galleys;
 pub mod install;
