@@ -34,11 +34,8 @@
 ### Font Families
 
 ```css
---font-serif:
-    'Merriweather', Georgia,
-    serif /* Content & headings */ --font-sans: 'Inter', 'Segoe UI',
-    sans-serif /* UI elements */ --font-mono: 'JetBrains Mono', Consolas,
-    monospace /* Code, DOI, IDs */;
+--font-serif: 'Instrument Serif', ui-serif, Georgia, serif;
+--font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif;
 ```
 
 ### Usage
@@ -174,16 +171,15 @@ Located in: `resources/js/components/`
 
 ### Academic Components
 
-- Custom scholarly components in `components/academic/`
-- `ManuscriptCard` - Academic paper card
-- `ManuscriptCardCompact` - List view variant
-- More to come...
+- Article and issue components in `resources/js/components/publications.tsx`
+- `ArticleList` renders published article cards
+- `Authors` displays author names
 
 ---
 
 ## 🚀 Getting Started
 
-1. **Fonts loaded** ✓ (in app.blade.php)
+1. **Fonts** are loaded by `resources/views/app.html`
 2. **CSS updated** ✓ (in app.css)
 3. **Build assets**: `npm run build` or `npm run dev`
 4. **Use components**: Import and apply scholarly patterns
@@ -195,7 +191,7 @@ Located in: `resources/js/components/`
 - **Full Documentation**: `docs/DESIGN_SYSTEM.md`
 - **Implementation Guide**: `docs/DESIGN_IMPLEMENTATION_GUIDE.md`
 - **Color Palette Demo**: `docs/design-system-palette.html`
-- **Academic Components**: `resources/js/components/academic/`
+- **Publication components** are in `resources/js/components/publications.tsx`
 
 ---
 

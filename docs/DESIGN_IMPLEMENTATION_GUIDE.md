@@ -6,11 +6,10 @@ This guide helps you implement the Scholarly Design System in SaliksikHub.
 
 ### 1. Fonts Are Loaded ✓
 
-The scholarly fonts are already loaded in `resources/views/app.blade.php`:
+The Rust app loads these fonts from `resources/views/app.html`:
 
-- **Merriweather** (Serif) - For content and headings
-- **Inter** (Sans-serif) - For UI elements
-- **JetBrains Mono** (Monospace) - For code/technical content
+- **Instrument Serif** for content and headings
+- **Instrument Sans** for UI elements
 
 ### 2. CSS Variables Are Updated ✓
 
@@ -89,34 +88,12 @@ npm run dev
 
 ### Academic Components
 
-**Using ManuscriptCard:**
+**Using the article list:**
 
 ```tsx
-import { ManuscriptCard, ManuscriptCardCompact } from '@/components/academic';
+import { ArticleList } from '@/components/publications';
 
-// Full card with abstract
-<ManuscriptCard
-    id={manuscript.id}
-    title={manuscript.title}
-    authors={manuscript.authors}
-    abstract={manuscript.abstract}
-    keywords={['machine learning', 'neural networks']}
-    submittedDate={manuscript.submitted_at}
-    status={manuscript.status}
-    manuscriptId={manuscript.manuscript_id}
-    href={`/manuscripts/${manuscript.id}`}
-    showAbstract={true}
-/>
-
-// Compact variant for lists
-<ManuscriptCardCompact
-    id={manuscript.id}
-    title={manuscript.title}
-    authors={manuscript.authors}
-    submittedDate={manuscript.submitted_at}
-    status={manuscript.status}
-    href={`/manuscripts/${manuscript.id}`}
-/>
+<ArticleList articles={articles} emptyMessage="No articles published yet." />
 ```
 
 ### Spacing
@@ -339,8 +316,8 @@ npm install --save-dev @axe-core/react
 ## Resources
 
 - [Full Design System Documentation](./DESIGN_SYSTEM.md)
-- [Merriweather Font](https://fonts.google.com/specimen/Merriweather)
-- [Inter Font](https://fonts.google.com/specimen/Inter)
+- [Instrument Serif](https://fonts.google.com/specimen/Instrument+Serif)
+- [Instrument Sans](https://fonts.google.com/specimen/Instrument+Sans)
 - [shadcn/ui Components](https://ui.shadcn.com)
 - [Tailwind CSS v4](https://tailwindcss.com/docs)
 

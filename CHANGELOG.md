@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Replaced the PHP application at the repository root with Laravel for Rust and the shadcn Rust React starter.
+- Migrated the journal, editorial, publishing, subscription, and payment workflows to Laravel for Rust.
+- Added a development importer for legacy SQLite snapshots and uploads.
+
+## Development notes from the PHP application
+
 ### Added
 
 - MIT `LICENSE` file

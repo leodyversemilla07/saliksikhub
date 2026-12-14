@@ -70,12 +70,12 @@ SaliksikHub serves researchers, faculty members, editors, reviewers, and adminis
 
 #### 3.1.1 Registration and Authentication
 
-- Users can create accounts with email verification (Laravel Fortify)
+- Users can create accounts with email verification
 - Support for ORCID integration for author identification
-- Multi-factor authentication (MFA) via Laravel Fortify (TOTP, SMS, email)
+- Two-factor sign-in with authenticator apps (TOTP)
 - Single Sign-On (SSO) integration with institutional credentials
-- Role-based access control (RBAC) system (Spatie Permission package)
-- Password recovery and reset functionality (Laravel Fortify)
+- Role-based access control through Laravel for Rust policies and journal memberships
+- Password recovery and reset through Laravel for Rust
 - Profile management with CV upload capability
 - Two-factor authentication recovery codes
 - Password confirmation for sensitive actions
@@ -415,40 +415,31 @@ SaliksikHub serves researchers, faculty members, editors, reviewers, and adminis
 
 #### Backend
 
-- **PHP**: 8.2.29
-- **Laravel Framework**: 12.33.0 (latest features including streamlined structure)
-- **Inertia.js (Server)**: 2.0.10 for seamless SPA integration
-- **Laravel Wayfinder**: 0.1.12 for type-safe route generation in JavaScript/TypeScript
-- **Laravel Fortify**: Backend authentication without UI scaffolding
-- **Laravel MCP**: 0.2.1 for Model Context Protocol integration
-- **Laravel Sail**: 1.46.0 for Docker development environment
-- **Laravel Pint**: 1.25.1 for PHP code style formatting
+- Rust 1.99, Cargo, and Laravel for Rust 0.3
+- Laravel for Rust routing, session authentication, authorization, and Inertia responses
+- Rust formatting and linting with rustfmt and Clippy
 
 #### Frontend
 
-- **React**: 19.2.0
-- **Inertia.js (Client)**: 2.2.8 (@inertiajs/react)
-- **Tailwind CSS**: 4.1.14 (latest version with modern CSS approach)
-- **ESLint**: 9.37.0 for JavaScript linting
-- **Vite**: For fast frontend bundling and development
+- React 19, TypeScript, and Inertia 3
+- Tailwind CSS 4 and shadcn/ui
+- Vite Plus for builds, formatting, and linting
 
 #### Testing
 
-- **Pest**: 3.8.4 for elegant testing syntax
-- **PHPUnit**: 11.5.33 as the underlying test framework
-- **Laravel Prompts**: 0.3.7 for interactive CLI prompts
+- `cargo test` for Rust unit and Laravel for Rust feature tests
+- Python `unittest` for the development database importer
 
 #### Database & Caching
 
-- **MySQL**: 8.0+ (primary relational database)
-- **Redis**: For caching and queue management
-- **Laravel Scout**: For full-text search (using database driver with MySQL)
+- SQLite for local development and PostgreSQL as a configured option
+- Database-backed sessions and queues, with optional Redis
+- Journal-scoped search over published titles, authors, abstracts, and keywords
 
 #### Development Tools
 
-- **Docker**: Via Laravel Sail for consistent development environment
-- **Composer**: For PHP dependency management
-- **NPM/Node.js**: For JavaScript dependency management
+- Cargo for backend dependencies and management commands
+- Node.js and npm for frontend dependencies and development scripts
 
 ### 5.2 System Architecture
 
@@ -463,9 +454,9 @@ SaliksikHub serves researchers, faculty members, editors, reviewers, and adminis
 
 ### 5.3 Database
 
-- Primary database: MySQL 8.0+ for all structured data
+- SQLite by default, with PostgreSQL as a configurable database
 - JSON column types for flexible metadata storage (replacing need for separate document store)
-- Full-text search using MySQL full-text indexes or Laravel Scout with database driver
+- Database-backed search scoped to the active journal
 - Database replication for redundancy (primary-replica setup)
 - Regular automated backup schedule (daily incremental, weekly full)
 
@@ -626,12 +617,9 @@ SaliksikHub provides configurable compliance frameworks for different jurisdicti
 
 **Technical Foundation:**
 
-- Laravel 12 with modern streamlined structure
-- React 19 with Inertia.js 2 for SPA experience
-- Tailwind CSS 4 for styling
-- MySQL 8.0+ database
-- Laravel Sail for local Docker development
-- Pest for elegant testing approach
+- Laravel for Rust and SQLite for local development
+- React 19, Inertia 3, Tailwind CSS 4, and shadcn/ui
+- Cargo and npm for development and verification
 
 ### 10.1 Phase 1: Core Features (Months 1-6)
 
@@ -639,7 +627,7 @@ SaliksikHub provides configurable compliance frameworks for different jurisdicti
 
 | Component          | Features                                                                   |
 | ------------------ | -------------------------------------------------------------------------- |
-| **Authentication** | User management, Laravel Fortify, ORCID integration                        |
+| **Authentication** | User management, session authentication, email verification, and TOTP    |
 | **Submission**     | Full manuscript submission workflow with configurable compliance checklist |
 | **Editorial**      | Basic editorial assignment and desk review                                 |
 | **Review**         | Simple peer review process with structured forms                           |
@@ -758,9 +746,9 @@ SaliksikHub provides configurable compliance frameworks for different jurisdicti
 | ------------------- | --- | ---------------------------------------- |
 | Project Manager     | 1   | Can be faculty or IT staff               |
 | Product Designer    | 1   | React/Tailwind CSS expertise             |
-| Frontend Developers | 2-3 | React 19, Inertia.js 2, Tailwind CSS 4   |
-| Backend Developers  | 2-3 | Laravel 12, PHP 8.2+, MySQL 8.0+         |
-| QA Engineers        | 1-2 | Pest testing framework experience        |
+| Frontend Developers | 2-3 | React 19, Inertia 3, Tailwind CSS 4      |
+| Backend Developers  | 2-3 | Rust, Laravel for Rust, SQLite, PostgreSQL |
+| QA Engineers        | 1-2 | Rust integration testing experience     |
 | DevOps Engineer     | 1   | Docker, cloud/on-premises infrastructure |
 | Technical Writer    | 0.5 | Documentation                            |
 
@@ -919,7 +907,7 @@ SaliksikHub provides configurable compliance frameworks for different jurisdicti
          │                               │
 ┌────────▼─────────┐           ┌────────▼─────────┐
 │   Web Server 1   │           │   Web Server 2   │
-│   (Laravel App)  │           │   (Laravel App)  │
+│  (Rust Binary)   │           │  (Rust Binary)   │
 └────────┬─────────┘           └────────┬─────────┘
          │                               │
          └───────────────┬───────────────┘
@@ -927,13 +915,13 @@ SaliksikHub provides configurable compliance frameworks for different jurisdicti
          ┌───────────────┼───────────────┐
          │               │               │
 ┌────────▼────────┐ ┌───▼──────────┐ ┌─▼────────────────┐
-│   MySQL 8.0+    │ │    Redis     │ │   Laravel Scout  │
-│  (Primary DB)   │ │   (Cache &   │ │   (Search with   │
-│                 │ │    Queue)    │ │   MySQL driver)  │
+│  PostgreSQL    │ │    Redis     │ │  Journal Search  │
+│  (Primary DB)  │ │   (Cache &   │ │  (SQL queries)   │
+│                │ │    Queue)    │ │                  │
 └─────────────────┘ └──────────────┘ └──────────────────┘
          │
 ┌────────▼─────────┐
-│   MySQL 8.0+     │
+│   PostgreSQL    │
 │  (Read Replica)  │
 └──────────────────┘
 
@@ -953,12 +941,12 @@ SaliksikHub provides configurable compliance frameworks for different jurisdicti
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                     Frontend Layer                           │
-│  React 19.2 + Inertia.js 2.2 + Tailwind CSS 4.1            │
+│  React 19 + Inertia 3 + Tailwind CSS 4 + shadcn/ui          │
 └────────────────────────┬────────────────────────────────────┘
                          │
 ┌────────────────────────▼────────────────────────────────────┐
 │                   API Gateway Layer                          │
-│  Laravel 12 Routes, Middleware, Fortify Auth, Rate Limiting │
+│  Laravel for Rust Routes, Middleware, and Session Auth     │
 └────────────────────────┬────────────────────────────────────┘
                          │
          ┌───────────────┼───────────────────┐
@@ -973,7 +961,7 @@ SaliksikHub provides configurable compliance frameworks for different jurisdicti
          │               │                   │
 ┌────────▼───────────────▼───────────────────▼───────────────┐
 │                    Data Access Layer                        │
-│  Eloquent ORM, Query Builder, Repositories                  │
+│  Laravel for Rust Models and Query Builder                  │
 └────────────────────────┬────────────────────────────────────┘
                          │
 ┌────────────────────────▼────────────────────────────────────┐
@@ -985,15 +973,15 @@ SaliksikHub provides configurable compliance frameworks for different jurisdicti
 #### Data Flow - Manuscript Submission
 
 ```
-Author → React Form → Inertia → Laravel Controller
+Author → React Form → Inertia → Laravel for Rust Handler
                                       ↓
-                              Form Request Validation
+                              Typed Request Validation
                                       ↓
                               Manuscript Service
                                       ↓
                     ┌─────────────────┴─────────────────┐
                     │                                   │
-            Save to Database                    Upload to S3
+            Save to Database                    Store Private Upload
             (Manuscript Model)                  (File Storage)
                     │                                   │
                     └─────────────────┬─────────────────┘
